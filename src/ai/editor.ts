@@ -121,7 +121,8 @@ export function assistantConfig(): AssistantConfig {
         timeoutSeconds: cfg.get('timeoutSeconds'),
         maxTokens: cfg.get('maxTokens'),
         temperature: cfg.get('temperature'),
-        showDiff: cfg.get('showDiff')
+        showDiff: cfg.get('showDiff'),
+        tools: cfg.get('tools')
     });
 }
 

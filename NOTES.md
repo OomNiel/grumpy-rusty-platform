@@ -9128,3 +9128,48 @@ warnings, no errors); `cargo build --release` with the same stripped PATH fails 
 warnings above it; `cargo build --release` with `export-esp.sh` sourced is unchanged and clean; the hermetic
 suite is **1355 passed**, `tsc` clean, the 19 ESP `build.rs` snapshots regenerated.
 0.19.23 is packaged from this tree.
+
+### 190. "Build this project for release" was answered with "I can't" (0.19.24–0.19.27, 2026-12-05)
+
+Asked on a real ESP32 project. The model's answer: *"I can see this is a Rust embedded project … However, I
+cannot actually build or check for errors in this project as I don't have access to a build environment or the
+actual source files."* Three separate reasons, all ours:
+
+1. **There were no tools.** The panel had no way to hand the model a file-system or a compiler, and its system
+   message said nothing about what the model could do, so a refusal was the honest answer.
+2. **Once tools existed, there was still no build.** `run_command` could have run `cargo build`, but nothing
+   named it, and a bare shell has no ESP toolchain environment: the Xtensa linker comes from `~/export-esp.sh`,
+   and a build that dies in `build.rs` yields no diagnostics at all (the failure of §189).
+3. **The call came back as text.** `llama-server` without `--jinja` has no native tool calling: it passes the
+   schemas to the model as prompt text, and the model writes `<tools>…</tools>` plus
+   `{{"name": "build_project", "arguments": {"release": true}}}`. Nothing executed it, so the JSON appeared in
+   the transcript as an answer and the build never ran.
+
+What was built:
+
+- **`build_project`** in `src/ai/assistantTools.ts`: the same `cargo build` the palette runs, started *in-process*
+  by `buildProject()` with `espEnv()`, `--release` when asked. A terminal build would give the model nothing to
+  read, and a model told "built" without the output invents the rest. `buildReport()` (pure, in
+  `cargoMessages.ts`) answers with `file:line:column` errors, counts what it cut, and shows warnings only when the
+  build succeeded. `buildRequestMode()` settles the argument the model actually sends — `release: true` **and** a
+  check mode — in favour of building, because a check returns success with no firmware.
+- **A written-out call is a call.** `parseTextToolCalls()` (pure, in `assistant.ts`) scans the answer for a JSON
+  object naming one of the tools *that request* offered. The echoed schemas are rejected because a definition
+  carries a description and a call carries arguments; `<tools>`/`<tool_call>` are punctuation, not containers to
+  drop — the same model sometimes puts the *call* inside `<tools>`, which an earlier version deleted along with
+  the echo. The status line says once that the server is not doing native tool calling, and that `--jinja` fixes
+  it.
+- **The prompt says so.** `chatToolGuidance()` is appended to the chat's system message when tools are on: the
+  tools by name, "use them instead of saying you cannot", and "never report a result you did not receive".
+- **On by default, with the switch beside the assistant's.** Asked for by name: *"Place a 'Tools On' checkbox in
+  the AI Assistant panel (next to the existing 'AI assist on/off checkbox). Default is On."* One setting, one
+  control — the settings-block checkbox and the action-bar button that came first were removed.
+
+Verified against the real server, not a fixture: three live answers in the two shapes the model alternates
+between all recovered the call; the follow-up (assistant `tool_calls` + `tool` result) answered
+*"The project has been successfully built for release."* with HTTP 200; and the tool path built the app with
+`cargo build --release` in 9.5 s.
+
+Also fixed on the way: the editor showed `Cannot find name 'AbortController'` in the panel because TypeScript 7
+(what the editor ships) no longer includes `@types/node` implicitly while `tsc` 5.6 does. Both tsconfigs now name
+`node` in `types`.

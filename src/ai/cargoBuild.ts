@@ -18,6 +18,7 @@ import * as vscode from 'vscode';
 import { augmentedEnv, execFileFn, findExecutable, type ExecFn } from '../util/exec';
 import {
     BUILD_TIMEOUT_MS,
+    cargoBuildArgs,
     environmentFailure,
     firstCargoError,
     parseCargoOutput,
@@ -44,6 +45,8 @@ export interface BuildOptions {
     cargoPath?: string;
     /** `cargo build` or `cargo check` — check is much faster and catches everything except link errors. */
     mode?: 'build' | 'check';
+    /** Build the optimized profile (`--release`): the image that gets flashed, and what "build for release" means. */
+    release?: boolean;
     timeoutMs?: number;
     exec?: ExecFn;
 }
@@ -69,7 +72,7 @@ export async function buildProject(projectDir: string, options: BuildOptions = {
         };
     }
     const mode = options.mode ?? 'check';
-    const args = [mode, '--message-format=json', '--quiet'];
+    const args = cargoBuildArgs(mode, options.release === true);
     const result = await exec(cargo, args, {
         cwd: projectDir,
         env: { ...augmentedEnv(), ...(options.env ?? {}) },

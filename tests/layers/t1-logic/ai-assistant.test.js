@@ -22,6 +22,7 @@ const {
     parseSseChunk,
     parseSseDelta,
     parseChatCompletionFull,
+    parseTextToolCalls,
     extractCode,
     looksLikeCode,
     estimateTokens,
@@ -51,6 +52,7 @@ test('junk settings fall back to the documented defaults', () => {
     equal(cfg.maxTokens, 4096);
     equal(cfg.temperature, 0.2);
     equal(cfg.showDiff, true);
+    equal(cfg.tools, true);
 });
 
 test('string numbers from the settings UI are read as numbers', () => {
@@ -83,6 +85,16 @@ test('showDiff is only off when it is explicitly false', () => {
     equal(normalizeAssistantConfig({ showDiff: 0 }).showDiff, true);
     equal(normalizeAssistantConfig({ showDiff: 'false' }).showDiff, true);
     equal(normalizeAssistantConfig({ showDiff: true }).showDiff, true);
+});
+
+test('tools are only off when the setting is explicitly false', () => {
+    // On by default (asked 2026-12-05): "build the project" is the question the tools exist for, and the panel
+    // has a switch of its own to turn them off. Junk is not an opt-out, so only a real `false` disables them.
+    equal(normalizeAssistantConfig({ tools: false }).tools, false);
+    equal(normalizeAssistantConfig({ tools: true }).tools, true);
+    equal(normalizeAssistantConfig({ tools: 'false' }).tools, true);
+    equal(normalizeAssistantConfig({ tools: 0 }).tools, true);
+    equal(normalizeAssistantConfig({}).tools, true);
 });
 
 test('an unknown or junk backend is off, never a guess', () => {
@@ -162,6 +174,24 @@ test('parseSseChunk ignores everything that is not a data payload', () => {
 test('parseSseDelta is the narrow view of a chunk', () => {
     equal(parseSseDelta('data: {"choices":[{"delta":{"content":"x"}}]}'), 'x');
     equal(parseSseDelta('data: {"choices":[{"delta":{"reasoning_content":"r"}}]}'), undefined);
+});
+test('parseSseChunk reads a streamed tool call, one piece at a time', () => {
+    // OpenAI splits one call across deltas: the first carries id/name, later ones carry argument fragments,
+    // and the index says which call a fragment belongs to. `chatDetailed` is what reassembles it.
+    const first = parseSseChunk('data: ' + JSON.stringify({
+        choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'read_file', arguments: '{"path":' } }] } }],
+    }));
+    equal(first.toolCalls[0].index, 0);
+    equal(first.toolCalls[0].id, 'call_1');
+    equal(first.toolCalls[0].name, 'read_file');
+    equal(first.toolCalls[0].arguments, '{"path":');
+
+    const second = parseSseChunk('data: ' + JSON.stringify({
+        choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"src"}' } }] } }],
+    }));
+    equal(second.toolCalls[0].index, 0);
+    equal(second.toolCalls[0].id, undefined, 'only the first piece carries the id');
+    equal(second.toolCalls[0].arguments, '"src"}');
 });
 
 test('parseChatCompletionFull reads content, reasoning and the legacy text field', () => {
@@ -440,6 +470,56 @@ test('chatDetailed streams, counts tokens and reports progress', async () => {
     ok(progress.some((p) => p.phase === 'connecting'), 'and the phase before the response is announced');
 });
 
+test('chatDetailed reassembles a tool call split across chunks and offers the tools', async () => {
+    const assistant = compiled('ai/assistant');
+    const sse = [
+        'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'read_file', arguments: '{"path":' } }] } }] }),
+        'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"src"}' } }] } }] }),
+        'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+        'data: [DONE]',
+        ''
+    ].join('\n');
+    let sent;
+    const fetchImpl = async (url, init) => {
+        sent = JSON.parse(init.body);
+        return { ok: true, status: 200, body: streamed(sse), text: async () => '', json: async () => ({}) };
+    };
+    const tools = [{ type: 'function', function: { name: 'read_file', description: 'read it', parameters: {} } }];
+    const outcome = await assistant.chatDetailed(
+        assistant.normalizeAssistantConfig({ backend: 'bundled' }),
+        [{ role: 'user', content: 'what is in src?' }],
+        { fetchImpl, tools }
+    );
+
+    equal(outcome.text, '', 'a tool-calling answer is not text');
+    equal(outcome.finishReason, 'tool_calls');
+    equal(outcome.toolCalls, [{ id: 'call_1', name: 'read_file', arguments: '{"path":"src"}' }]);
+    equal(sent.tools, tools, 'the tools are offered to the server');
+});
+
+test('a non-streaming tool call is read from the whole body, not lost', async () => {
+    const assistant = compiled('ai/assistant');
+    const fetchImpl = async () => ({
+        ok: true,
+        status: 200,
+        body: undefined,
+        text: async () => '',
+        json: async () => ({
+            choices: [{
+                message: {
+                    content: '',
+                    tool_calls: [{ id: 'call_9', type: 'function', function: { name: 'list_directory', arguments: '{"path":"."}' } }]
+                },
+                finish_reason: 'tool_calls'
+            }]
+        })
+    });
+    const outcome = await assistant.chatDetailed(assistant.normalizeAssistantConfig({ backend: 'bundled' }), [
+        { role: 'user', content: 'list it' }
+    ], { fetchImpl });
+    equal(outcome.toolCalls, [{ id: 'call_9', name: 'list_directory', arguments: '{"path":"."}' }]);
+});
+
 test('a server that ignores stream:true still yields its answer', async () => {
     const assistant = compiled('ai/assistant');
     const fetchImpl = async () => ({
@@ -635,3 +715,49 @@ test('a selection that runs past the end of the file is clamped, not dropped', (
     contains(stale, '(3)', 'a range that no longer exists lands on the last line');
 });
 
+
+test('a tool call written as text is read, so a server without native tool calling still works', () => {
+    // The exact answer seen on a real project (2026-12-05): llama-server without --jinja echoes the schemas as
+    // text and then writes the call, with the doubled brace the chat template left behind.
+    const written =
+        '<tools>\n{"type": "function", "function": {"name": "build_project", "description": "Build the open ' +
+        'project", "parameters": {"type": "object", "properties": {"release": {"type": "boolean"}}, "required": []}}}\n' +
+        '</tools>\n\n{{"name": "build_project", "arguments": {"release": true}}}';
+    equal(parseTextToolCalls(written, ['build_project']), [
+        { id: 'call_text_0', name: 'build_project', arguments: '{"release":true}' },
+    ], 'one call, from the text, not one from the echoed schema');
+
+    const fenced = 'Here you go:\n```json\n{"name": "read_file", "arguments": {"path": "src/main.rs"}}\n```\n';
+    equal(parseTextToolCalls(fenced, ['read_file'])[0].arguments, '{"path":"src/main.rs"}', 'a fenced call is found');
+
+    const wrapper = '{"tool_calls":[{"function":{"name":"list_directory","arguments":"{\\"path\\":\\".\\"}"}}]}';
+    equal(parseTextToolCalls(wrapper, ['list_directory'])[0].arguments, '{"path":"."}', 'and the OpenAI wrapper shape');
+});
+
+test('a call written inside <tools> is still a call, while the schema beside it is not', () => {
+    // Seen live on 2026-12-05: the same model sometimes puts the *call* inside the same tag it echoes the schema
+    // in. Dropping the block to lose the echo would drop the call with it.
+    const text = '<tools>\n{"name": "build_project", "arguments": {"release": true, "mode": "check"}}\n</tools>';
+    equal(parseTextToolCalls(text, ['build_project']), [
+        { id: 'call_text_0', name: 'build_project', arguments: '{"release":true,"mode":"check"}' },
+    ]);
+});
+
+test('what is not a call is not executed', () => {
+    // The schema on its own is the model repeating its instructions. A JSON answer is an answer. A name that was
+    // not offered is not a tool this conversation may run.
+    const schema = '{"type":"function","function":{"name":"build_project","description":"x","parameters":{"type":"object"}}}';
+    equal(parseTextToolCalls(schema, ['build_project']), [], 'a schema is not a call');
+    equal(parseTextToolCalls('```json\n{"code":"fn main() {}"}\n```', ['build_project']), [], 'an answer is not a call');
+    equal(parseTextToolCalls('{"name":"flash_project","arguments":{}}', ['build_project']), [], 'an unoffered tool is refused');
+    equal(parseTextToolCalls('no json here', ['build_project']), [], 'and prose is prose');
+});
+
+test('two calls in one answer are two calls, each with its own id', () => {
+    const calls = parseTextToolCalls(
+        '{"name":"read_file","arguments":{"path":"a.rs"}} then {"name":"read_file","arguments":{"path":"b.rs"}}',
+        ['read_file']
+    );
+    equal(calls.map((c) => c.arguments), ['{"path":"a.rs"}', '{"path":"b.rs"}']);
+    equal(calls.map((c) => c.id), ['call_text_0', 'call_text_1']);
+});

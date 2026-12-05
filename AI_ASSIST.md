@@ -111,6 +111,31 @@ defmt stream that would otherwise be drowned out by everything beside it.
 **Abort** stops the answer that is being written. It is enabled only while something is running; the partial
 answer is not kept, because half a function is what your next question would be answered against.
 
+**Tools** lets the model look instead of guess. It is **on by default**, with a **Tools on** checkbox beside the
+assistant's own switch; switched off there, the model answers from the prompt's context alone and cannot look
+anything up or build. When it is on, the model may ask to read or write a file inside the open workspace, list a
+directory, run one command in a shell there, or build the project, and the conversation shows each request and
+its result. Every path is confined to a workspace folder, a command is capped at 60 seconds, a file read at 200
+KB and a result at 50 KB, and one turn may take at most 10 tool steps. The setting is
+`rustyPlatform.assistant.tools`; it is a capability, so switch it off on a machine where you do not want a model
+to change files or run commands.
+
+**"Build the project for release" is a tool call, not a refusal.** `build_project` runs the same `cargo build`
+the palette runs — `--release` when asked, `cargo check` when the model asks for the faster pass — inside the
+extension, with the ESP toolchain environment for an ESP project, and hands the compiler's own
+`file:line:column` errors back to the model. `release: true` always builds: a model that hears "build for
+release and check for errors" writes both, and a check would hand back success with nothing to flash. The model
+is told, in the system message, that the tools exist and that it should use them rather than answer "I don't have
+access to a build environment"; it is also told not to report a result it did not receive. If it still refuses to
+look at the files or to build, check that **Tools on** is ticked.
+
+**A server without native tool calling still works.** `llama-server` only offers the model real tool calling when
+it was started with `--jinja`; without it the schemas go to the model as ordinary text and the model answers with
+the call written out — `<tools>…</tools>` and `{"name": "build_project", "arguments": {…}}`. The assistant reads
+that written-out call and runs it anyway (the status line says so once), because the alternative is a feature
+that silently does nothing on the servers it has to work with. `--jinja` is still worth adding: a native call is
+a call the model was trained to make, not one written into a sentence.
+
 **A C++ project is answered in C++.** The assistant reads the project's language from its marker (`sketch.yaml`
 makes it a sketch) and four things change with it: the standing instruction becomes *a precise C++ coding
 assistant for Arduino sketches built with `arduino-cli`, drawing with LVGL 9*, the answer-shape rules are
@@ -278,6 +303,7 @@ by default, a child process elsewhere), plus `gpuVramGb` for a card the extensio
 | `endpoint` | `http://127.0.0.1:1234/v1` | The OpenAI-compatible base URL used with `external` |
 | `model` | *(empty)* | Model id to ask for; empty lets the server pick |
 | `showDiff` | `true` | Review the proposal before it is written |
+| `tools` | `true` | **Tools on**, beside the assistant switch: let the model read and write files in the workspace, run commands, and build the project |
 | `verifyAfterApply` | `true` | Offer a `cargo check` after a proposal is applied |
 | `maxTokens` | `4096` | The longest answer the local model may write (the one-line fix is capped at 200 regardless) |
 | `temperature` | `0.2` | Sampling temperature — low is right for code |

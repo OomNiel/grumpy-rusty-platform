@@ -90,6 +90,8 @@ export interface AssistantConfig {
      * the write is a normal edit, so Ctrl+Z undoes it (asked 2026-09-16).
      */
     showDiff: boolean;
+    /** Whether the model may ask for tools — reading and writing files and running terminal commands. */
+    tools: boolean;
 }
 
 /** Raw settings as they come out of the manifest (every field possibly undefined/wrong-typed). */
@@ -108,6 +110,7 @@ export interface RawAssistantSettings {
     maxTokens?: unknown;
     temperature?: unknown;
     showDiff?: unknown;
+    tools?: unknown;
 }
 
 /** LM Studio's default port — the most likely local server, and what the docs point at. */
@@ -201,7 +204,12 @@ export function normalizeAssistantConfig(raw: RawAssistantSettings): AssistantCo
         temperature: num(raw.temperature, 0.2, 0, 1),
         // Only an explicit `false` turns the diff off: a missing setting, or anything unreadable, keeps
         // the safe default (review before writing).
-        showDiff: raw.showDiff !== false
+        showDiff: raw.showDiff !== false,
+        // On by default (asked 2026-12-05), and only an explicit `false` turns it off: "build the project" and
+        // "what does this file say" are the questions the tools exist for, and a model without them answers
+        // "I don't have access to a build environment". The panel's own switch beside the assistant's is how a
+        // developer turns them off for a machine they do not want a model touching.
+        tools: raw.tools !== false
     };
 }
 
@@ -385,8 +393,43 @@ export function readHardwareFacts(): HardwareFacts {
 // ---------------- the client ----------------
 
 export interface ChatMessage {
-    role: 'system' | 'user' | 'assistant';
+    role: 'system' | 'user' | 'assistant' | 'tool';
     content: string;
+    /** For a `tool` result: which call this is the answer to. */
+    tool_call_id?: string;
+    /**
+     * For an `assistant` message that asked for tools: the calls it made, in the wire shape a server expects.
+     * A `tool` result is only accepted when the request also carries the assistant message it belongs to.
+     */
+    tool_calls?: AssistantToolCall[];
+}
+
+/** One tool call in the shape an assistant message carries back to the server. */
+export interface AssistantToolCall {
+    id: string;
+    type: 'function';
+    function: {
+        name: string;
+        arguments: string;
+    };
+}
+
+/** One function the model may ask the assistant to run, with the JSON schema its arguments must follow. */
+export interface Tool {
+    type: 'function';
+    function: {
+        name: string;
+        description: string;
+        parameters: unknown;
+    };
+}
+
+/** One tool call in a model's answer: which tool, the call id, and the arguments it was given. */
+export interface ToolCall {
+    /** The id a tool result must be addressed to. */
+    id: string;
+    name: string;
+    arguments: string;
 }
 
 export interface ServerModelInfo {
@@ -488,8 +531,12 @@ export interface SseChunk {
     content?: string;
     /** The model's thinking, when it thinks. Never used as code — always kept as evidence. */
     reasoning?: string;
-    /** `stop` when it finished on its own, `length` when the token budget ran out. */
+    /** `stop` when it finished on its own, `length` when the token budget ran out, `tool_calls` when it asked
+     * for tools to be run. */
     finishReason?: string;
+    /** One tool call this chunk carries, when the model streams one. The same index may arrive across several
+     * chunks, and the caller accumulates it. */
+    toolCalls?: { index: number; id?: string; name?: string; arguments?: string }[];
     /** Token counts, when the server reports them. */
     usage?: { promptTokens?: number; completionTokens?: number; reasoningTokens?: number };
 }
@@ -506,7 +553,10 @@ export function parseSseChunk(line: string): SseChunk | undefined {
     if (!payload || payload === '[DONE]') return undefined;
     try {
         const obj = JSON.parse(payload) as {
-            choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; finish_reason?: unknown }[];
+            choices?: {
+                delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: unknown };
+                finish_reason?: unknown;
+            }[];
             usage?: {
                 prompt_tokens?: unknown;
                 completion_tokens?: unknown;
@@ -523,6 +573,19 @@ export function parseSseChunk(line: string): SseChunk | undefined {
                 : '';
         if (reasoning) chunk.reasoning = reasoning;
         if (typeof choice?.finish_reason === 'string') chunk.finishReason = choice.finish_reason;
+        // OpenAI streams tool calls as delta.tool_calls[].{index, id, function: {name, arguments}}.
+        const rawCalls = delta.tool_calls;
+        if (Array.isArray(rawCalls) && rawCalls.length) {
+            chunk.toolCalls = rawCalls.map((call: unknown) => {
+                const c = call as { index?: unknown; id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+                return {
+                    index: typeof c.index === 'number' ? c.index : 0,
+                    id: typeof c.id === 'string' ? c.id : undefined,
+                    name: typeof c.function?.name === 'string' ? c.function.name : undefined,
+                    arguments: typeof c.function?.arguments === 'string' ? c.function.arguments : undefined
+                };
+            });
+        }
         if (obj.usage) {
             chunk.usage = {
                 promptTokens: typeof obj.usage.prompt_tokens === 'number' ? obj.usage.prompt_tokens : undefined,
@@ -532,7 +595,7 @@ export function parseSseChunk(line: string): SseChunk | undefined {
                     : undefined
             };
         }
-        return chunk.content || chunk.reasoning || chunk.finishReason || chunk.usage ? chunk : undefined;
+        return chunk.content || chunk.reasoning || chunk.finishReason || chunk.toolCalls || chunk.usage ? chunk : undefined;
     } catch {
         return undefined;
     }
@@ -544,22 +607,152 @@ export function parseSseDelta(line: string): string | undefined {
 }
 
 /** The text and the thinking out of a non-streaming `/chat/completions` body. Pure. */
-export function parseChatCompletionFull(body: unknown): { text: string; reasoning: string } {
+export function parseChatCompletionFull(body: unknown): { text: string; reasoning: string; toolCalls?: ToolCall[] } {
     const obj = body as {
-        choices?: { message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; text?: unknown }[];
+        choices?: {
+            message?: {
+                content?: unknown;
+                reasoning_content?: unknown;
+                reasoning?: unknown;
+                tool_calls?: unknown;
+            };
+            text?: unknown;
+        }[];
     };
     const first = obj?.choices?.[0];
     const reasoning = typeof first?.message?.reasoning_content === 'string' ? first.message.reasoning_content
         : typeof first?.message?.reasoning === 'string' ? first.message.reasoning
             : '';
-    if (typeof first?.message?.content === 'string') return { text: first.message.content, reasoning };
-    if (typeof first?.text === 'string') return { text: first.text, reasoning };
-    return { text: '', reasoning };
+    // A server that ignores `stream: true` answers with the whole tool call at once, in the same shape the
+    // streamed pieces assemble into.
+    const rawCalls = first?.message?.tool_calls;
+    const toolCalls = Array.isArray(rawCalls) && rawCalls.length
+        ? rawCalls.map((call: unknown): ToolCall => {
+            const c = call as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+            return {
+                id: typeof c.id === 'string' ? c.id : '',
+                name: typeof c.function?.name === 'string' ? c.function.name : '',
+                arguments: typeof c.function?.arguments === 'string' ? c.function.arguments : ''
+            };
+        })
+        : undefined;
+    const text = typeof first?.message?.content === 'string' ? first.message.content
+        : typeof first?.text === 'string' ? first.text
+            : '';
+    return toolCalls ? { text, reasoning, toolCalls } : { text, reasoning };
 }
 
 /** Pulls the full text out of a non-streaming `/chat/completions` body. Pure. */
 export function parseChatCompletion(body: unknown): string {
     return parseChatCompletionFull(body).text;
+}
+
+/** The index of the `}` that closes the object opening at `start`, or -1 when it never closes. */
+function closingBrace(text: string, start: number, limit: number): number {
+    let depth = 0;
+    let inString = false;
+    for (let i = start; i < limit; i += 1) {
+        const ch = text[i];
+        if (inString) {
+            if (ch === '\\') i += 1;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === '{') depth += 1;
+        else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+/** One call a text object names, in the shape the loop executes, or none when the object is not one. */
+function callsOfObject(obj: Record<string, unknown>, allowed: Set<string>, depth: number): { name: string; arguments: string }[] {
+    if (depth > 2) return [];
+    if (Array.isArray(obj.tool_calls)) {
+        const out: { name: string; arguments: string }[] = [];
+        for (const entry of obj.tool_calls) {
+            if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+                out.push(...callsOfObject(entry as Record<string, unknown>, allowed, depth + 1));
+            }
+        }
+        return out;
+    }
+    // `{"name": …, "arguments": …}` is the shape models write; `parameters` is what some write instead of it.
+    const nested = obj.function;
+    const fn = nested !== null && typeof nested === 'object' && !Array.isArray(nested)
+        ? (nested as Record<string, unknown>)
+        : obj;
+    const name = typeof fn.name === 'string' ? fn.name : undefined;
+    if (name === undefined || !allowed.has(name)) return [];
+    const args = (value: unknown): { name: string; arguments: string }[] => {
+        if (typeof value === 'string') return [{ name, arguments: value }];
+        if (value !== null && typeof value === 'object') return [{ name, arguments: JSON.stringify(value) }];
+        return [];
+    };
+    if (fn.arguments !== undefined) return args(fn.arguments);
+    // A schema echo carries `parameters` *and* a description; a call written with `parameters` has no
+    // description. That is the whole difference between the model quoting its instructions and calling a tool.
+    if (fn.parameters !== undefined) {
+        return typeof fn.description === 'string' ? [] : args(fn.parameters);
+    }
+    return [{ name, arguments: '{}' }];
+}
+
+/** How many calls a single answer written as text may contribute. More than a few means the model is looping. */
+const MAX_TEXT_TOOL_CALLS = 4;
+
+/**
+ * Tool calls a model wrote out as **text** instead of returning them as `tool_calls`.
+ *
+ * WHY THIS EXISTS (seen 2026-12-05 on a real ESP32 project). The developer asked "build this project for
+ * release"; the answer was
+ *
+ *     <tools>{…the schemas it was sent…}</tools>
+ *     {{"name": "build_project", "arguments": {"release": true}}}
+ *
+ * because the llama-server behind the request was started without `--jinja` and therefore has no native tool
+ * calling: the schemas travel as ordinary prompt text and the model answers in kind. Refusing the call because
+ * it was not wrapped in a delta would leave the feature unusable on exactly the servers it has to work with, so
+ * a written-out call is read here and executed like any other.
+ *
+ * Deliberately narrow: only an object that names one of the tools *this* request offered, with arguments (or
+ * `{}`), is a call. The echoed schemas are rejected (they carry `description`/`parameters` and no arguments),
+ * `<tools>` echoes are dropped, and an ordinary JSON answer — `{"code": …}` — matches nothing. Pure.
+ */
+export function parseTextToolCalls(text: string, allowedNames: string[]): ToolCall[] {
+    const source = String(text ?? '');
+    const allowed = new Set(allowedNames);
+    if (!source || allowed.size === 0) return [];
+    // The tags are punctuation — `<tools>` around an echoed schema, `<tool_call>` around the call itself. Their
+    // contents are not dropped: a model sometimes puts the call inside `<tools>`, and the guard in
+    // `callsOfObject` (a definition has a description, a call has arguments) is what keeps the echo out.
+    const cleaned = source.replace(/<\/?(?:tools|tool_call)>/gi, ' ');
+    const limit = Math.min(cleaned.length, 40_000);
+    const calls: ToolCall[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < limit && calls.length < MAX_TEXT_TOOL_CALLS; i += 1) {
+        if (cleaned[i] !== '{') continue;
+        const end = closingBrace(cleaned, i, limit);
+        if (end < 0) continue;
+        let value: unknown;
+        try {
+            value = JSON.parse(cleaned.slice(i, end + 1));
+        } catch {
+            continue; // `{{…}}` fails at the outer brace and is read again from the inner one
+        }
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
+        for (const found of callsOfObject(value as Record<string, unknown>, allowed, 0)) {
+            const key = `${found.name}\u0000${found.arguments}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            calls.push({ id: `call_text_${calls.length}`, name: found.name, arguments: found.arguments });
+            if (calls.length >= MAX_TEXT_TOOL_CALLS) break;
+        }
+    }
+    return calls;
 }
 
 /**
@@ -640,6 +833,9 @@ export interface ChatOptions {
     onProgress?: (progress: ChatProgress) => void;
     /** Progress only: the model is still thinking (reasoning models). `chars` is the running total. */
     onReasoning?: (chars: number) => void;
+    /** The tools the model may ask for. When a call comes back, the caller executes it and sends the result
+     * back as another request. */
+    tools?: Tool[];
     signal?: AbortSignal;
     fetchImpl?: FetchLike;
 }
@@ -650,10 +846,13 @@ export interface ChatOutcome {
     /** The model's thinking, when it thinks. Never code, but never thrown away either: it is the only
      * explanation for an answer that never came. */
     reasoning: string;
-    /** `stop` when it finished on its own, `length` when the token budget ran out. */
+    /** `stop` when it finished on its own, `length` when the token budget ran out, `tool_calls` when it asked
+     * for tools to be run. */
     finishReason?: string;
     completionTokens?: number;
     reasoningTokens?: number;
+    /** The tools the model asked for, in the order it asked for them. Empty when it answered with text. */
+    toolCalls?: ToolCall[];
 }
 
 /**
@@ -700,6 +899,9 @@ export async function chatDetailed(
     // Declared before `tick`, which reads its length: calling `tick()` while this was still in its temporal
     // dead zone threw "Cannot access 'outcome' before initialization" and broke the request outright.
     const outcome: ChatOutcome = { text: '', reasoning: '' };
+    // Tool calls arrive one index at a time, possibly split across chunks; accumulate each index here and
+    // flatten into `outcome.toolCalls` once the stream ends.
+    const toolCallParts = new Map<number, { id: string; name: string; arguments: string }>();
     const phaseOf = (): ChatProgress['phase'] =>
         !connected ? 'connecting' : tokens > 0 ? 'streaming' : reasoningChars > 0 ? 'thinking' : 'waiting';
     const tick = (): void => {
@@ -733,6 +935,18 @@ export async function chatDetailed(
             opts.onReasoning?.(reasoningChars);
         }
         if (chunk.finishReason) into.finishReason = chunk.finishReason;
+        if (chunk.toolCalls) {
+            for (const part of chunk.toolCalls) {
+                let acc = toolCallParts.get(part.index);
+                if (!acc) {
+                    acc = { id: part.id ?? '', name: part.name ?? '', arguments: '' };
+                    toolCallParts.set(part.index, acc);
+                }
+                if (part.id) acc.id = part.id;
+                if (part.name) acc.name = part.name;
+                if (part.arguments) acc.arguments += part.arguments;
+            }
+        }
         if (chunk.usage?.promptTokens !== undefined) promptTokens = chunk.usage.promptTokens;
         if (chunk.usage?.completionTokens !== undefined) into.completionTokens = chunk.usage.completionTokens;
         if (chunk.usage?.reasoningTokens !== undefined) into.reasoningTokens = chunk.usage.reasoningTokens;
@@ -748,6 +962,9 @@ export async function chatDetailed(
                 temperature: cfg.temperature,
                 max_tokens: cfg.maxTokens,
                 stream: true,
+                // Offer the tools the model may ask for, when the caller supplied any. A server that does not
+                // know the field ignores it.
+                ...(opts.tools && opts.tools.length ? { tools: opts.tools } : {}),
                 // Ask for the token counts in the closing chunk: the reasoning count is what turns "0
                 // characters" into "837 of its 900 tokens went on thinking". A server that does not know
                 // the field ignores it.
@@ -768,7 +985,7 @@ export async function chatDetailed(
         if (typeof body?.getReader !== 'function') {
             const full = parseChatCompletionFull(await res.json());
             if (full.text) opts.onToken?.(full.text);
-            return { text: full.text, reasoning: full.reasoning };
+            return { text: full.text, reasoning: full.reasoning, toolCalls: full.toolCalls };
         }
 
         const reader = body.getReader();
@@ -790,14 +1007,21 @@ export async function chatDetailed(
         buffer += decoder.decode();
         apply(parseSseChunk(buffer), outcome);
         tick();
+        const calls = [...toolCallParts.values()].map((a) => ({ id: a.id, name: a.name, arguments: a.arguments }));
+        if (calls.length) outcome.toolCalls = calls;
         // A server that ignores `stream: true` sends one plain JSON body: no `data:` lines at all, so
         // nothing was accumulated and the answer is in the raw body.
         if (!outcome.text && !outcome.reasoning) {
             try {
                 const full = parseChatCompletionFull(JSON.parse(raw));
-                if (full.text || full.reasoning) {
+                if (full.text || full.reasoning || full.toolCalls) {
                     if (full.text) opts.onToken?.(full.text);
-                    return { ...outcome, text: full.text, reasoning: full.reasoning };
+                    return {
+                        ...outcome,
+                        text: full.text,
+                        reasoning: full.reasoning,
+                        toolCalls: full.toolCalls ?? outcome.toolCalls
+                    };
                 }
             } catch {
                 /* not JSON either — fall through with whatever arrived */

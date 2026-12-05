@@ -32,6 +32,7 @@ import {
     assistLanguageOfDocument,
     assistLanguageOfProject,
     chatSystemPrompt,
+    chatToolGuidance,
     codeFenceFor,
     cppAssistExamples,
     isCodeBlockFor,
@@ -47,6 +48,7 @@ import { log, logError } from '../ai/log';
 import { readActiveProject } from '../project/activeProject';
 import { panelState } from '../ai/panel';
 import { applyChatCode, assistantConfig, chatWithRescue } from '../ai/editor';
+import { chatWithTools } from '../ai/assistantTools';
 import { describeWrites, planWrites, type SettingSpec } from '../ai/panelSettings';
 import { findRunningLlamaServer } from '../ai/llamaServer';
 import { endpointMismatchHint } from '../ai/localModels';
@@ -797,10 +799,13 @@ async function contextBlock(consoleOnly = false): Promise<string> {
 }
 
 /** The system message for a free-form question. */
-function chatSystem(context: string): ChatMessage {
+function chatSystem(context: string, tools: boolean): ChatMessage {
+    // The tool paragraph comes before the project facts: it says what the model may *do*, and the facts say what
+    // it may *assume*. Without it a model refuses a build it could have run (see `chatToolGuidance`).
+    const guidance = tools ? `\n\n${chatToolGuidance()}` : '';
     return {
         role: 'system',
-        content: `${chatSystemPrompt(assistLanguage)}\n\n${context}`
+        content: `${chatSystemPrompt(assistLanguage)}${guidance}\n\n${context}`
     };
 }
 
@@ -828,7 +833,7 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
     try {
         const context = await contextBlock(consoleOnly);
         const messages: ChatMessage[] = [
-            chatSystem(context),
+            chatSystem(context, cfg.tools),
             ...chat.turns.map((t) => ({ role: t.role, content: t.text }))
         ];
         post({ type: 'busy', busy: true, message: 'thinking…' });
@@ -838,14 +843,35 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
         // `chatWithRescue` resolves `bundled`'s endpoint (it only exists once the runtime is up) and, when the
         // address has nothing behind it, gets a llama-server up and sends the question again — the extension is
         // not allowed to end at "No server answered" while llama.cpp is on the disk (asked 2026-10-04).
-        const outcome = await chatWithRescue(cfg, messages, {
-            signal: controller.signal,
-            onToken: (t) => post({ type: 'token', text: t }),
-            // Tokens, elapsed and context, on the same half-second heartbeat the editor's notification uses.
-            onProgress: (info) => post({ type: 'busy', busy: true, message: describeProgress(info) }),
-            // The rescue's steps (starting or installing a llama-server) are progress, not silence.
-            onStep: (message) => post({ type: 'busy', busy: true, message })
-        });
+        const outcome = cfg.tools
+            ? await chatWithTools(cfg, messages, {
+                signal: controller.signal,
+                onToken: (t) => post({ type: 'token', text: t }),
+                // Tokens, elapsed and context, on the same half-second heartbeat the editor's notification uses.
+                onProgress: (info) => post({ type: 'busy', busy: true, message: describeProgress(info) }),
+                // The rescue's steps (starting or installing a llama-server) are progress, not silence.
+                onStep: (message) => post({ type: 'busy', busy: true, message }),
+                // Show the developer what the model is asking the machine to do, and what it got back.
+                onToolCall: (call) => post({ type: 'tool', phase: 'call', call }),
+                onToolResult: (result) => post({ type: 'tool', phase: 'result', result }),
+                // A server without native tool calling makes the model answer with the call as text. Say so once:
+                // the JSON in the transcript is otherwise a mystery, and `--jinja` is the fix.
+                onTextToolCall: (count) =>
+                    post({
+                        type: 'status',
+                        text:
+                            `The model wrote its tool call as text, not as a native tool call (${count}); it is being ` +
+                            'run anyway. To get native tool calling, start llama-server with --jinja.'
+                    })
+            })
+            : await chatWithRescue(cfg, messages, {
+                signal: controller.signal,
+                onToken: (t) => post({ type: 'token', text: t }),
+                // Tokens, elapsed and context, on the same half-second heartbeat the editor's notification uses.
+                onProgress: (info) => post({ type: 'busy', busy: true, message: describeProgress(info) }),
+                // The rescue's steps (starting or installing a llama-server) are progress, not silence.
+                onStep: (message) => post({ type: 'busy', busy: true, message })
+            });
         const answer = outcome.text.trim();
         if (!answer) {
             post({
@@ -907,6 +933,7 @@ async function pushState(fresh = false): Promise<void> {
                 endpoint: cfg.endpoint,
                 model: cfg.model,
                 showDiff: cfg.showDiff,
+                aiTools: cfg.tools,
                 assistantOn: cfg.enabled,
                 stopAtStartup: cfg.stopServersAtStartup,
                 contextSize: cfg.contextSize,
@@ -933,6 +960,10 @@ interface SettingsSnapshot {
     endpoint: string;
     model: string;
     showDiff: boolean;
+    /**
+     * Let the model read and write files and run terminal commands inside the open workspace.
+     */
+    aiTools: boolean;
     /**
      * The model's own two numbers (asked 2026-10-13). Editable in the form because they are not trivia: the
      * prompt is measured against `contextSize` and the answer against `maxTokens`, so between them they decide
@@ -1078,6 +1109,7 @@ function html(webview: vscode.Webview): string {
     #log { flex: 1 1 0; overflow-y: auto; border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 6px; min-height: 120px; overflow-wrap: anywhere; word-break: break-word; }
     .turn { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .turn.user { color: var(--vscode-textLink-foreground); }
+    .turn.tool { opacity: .85; font-size: .9em; border-left: 2px solid var(--vscode-textLink-foreground); padding-left: 6px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .turn pre { background: var(--vscode-textCodeBlock-background); padding: 6px; border-radius: 4px; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .busy { opacity: .8; font-style: italic; }
     .error { color: var(--vscode-errorForeground); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
@@ -1111,6 +1143,9 @@ function html(webview: vscode.Webview): string {
     <div class="row" id="assistSwitch">
         <label title="Off unloads every local model and stops the llama-server; on starts what the settings say to start">
             <input id="assistOn" type="checkbox" style="width:auto"> <span id="assistOnLabel">AI assist is off</span>
+        </label>
+        <label title="Let the model read and write files inside the open workspace, run commands there, and build the project. Off means it answers from the context alone and cannot look anything up.">
+            <input id="toolsOn" type="checkbox" style="width:auto"> <span>Tools on</span>
         </label>
     </div>
     <div class="row" id="assistMode">
@@ -1295,6 +1330,9 @@ function html(webview: vscode.Webview): string {
             setting('endpoint', s.endpoint);
             setting('model', s.model);
             setting('showDiff', s.showDiff);
+            // The tools switch, beside the assistant's own: it is shown as the setting's own position, and it is
+            // what decides whether the request carries tool schemas at all (see ask()).
+            setting('toolsOn', s.aiTools);
             // The switch: the checkbox shows the *setting*, and the label spells out what the position means,
             // because "off" here stops servers rather than merely pausing requests.
             setting('assistOn', s.assistantOn);
@@ -1336,6 +1374,15 @@ function html(webview: vscode.Webview): string {
         } else if (msg.type === 'turn') {
             if (msg.final) settleTurn(msg.role, msg.text, msg);
             else addTurn(msg.role, msg.text, false, msg);
+        } else if (msg.type === 'tool') {
+            // The model asked the machine to do something, or a tool came back — show it so the
+            // conversation stays legible even though the model decides when to reach for tools.
+            const call = msg.call;
+            const result = msg.result;
+            const text = call
+                ? '-> tool ' + call.name + '(' + JSON.stringify(call.arguments).slice(0, 140) + (JSON.stringify(call.arguments).length > 140 ? '...' : '') + ')'
+                : '<- ' + result.name + ': ' + (result.ok ? '' : 'error ') + result.output;
+            addTurn('tool', text, false);
         } else if (msg.type === 'token') {
             addTurn('assistant', msg.text, true);
         } else if (msg.type === 'busy') {
@@ -1415,6 +1462,11 @@ function html(webview: vscode.Webview): string {
     document.getElementById('assistOn').addEventListener('change', () => vscode.postMessage({ type: 'command', command: 'rustyPlatform.assistant.toggle' }));
     document.getElementById('stopAtStartup').addEventListener('change', (event) => {
         vscode.postMessage({ type: 'save', settings: { stopServersAtStartup: event.target.checked } });
+    });
+    // The tools switch sits beside the assistant's own, and saves on change like the other switches: the host's
+    // snapshot is the state, so a refused write snaps the box back on the next refresh rather than lying.
+    document.getElementById('toolsOn').addEventListener('change', (event) => {
+        vscode.postMessage({ type: 'save', settings: { tools: event.target.checked } });
     });
     document.getElementById('openEditorTab').addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'rustyPlatform.assistant.openEditor' }));
     document.querySelectorAll('input[name="assistMode"]').forEach((el) => {

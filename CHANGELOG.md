@@ -11,6 +11,68 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.27] - 2026-12-05
+
+### Fixed
+
+- **A tool call the model wrote as text is now executed instead of shown.** A `llama-server` started without
+  `--jinja` has no native tool calling: it passes the tool schemas to the model as ordinary prompt text, and the
+  model answers with the call written out — `<tools>…schema echo…</tools>` and then
+  `{{"name": "build_project", "arguments": {"release": true}}}`. The answer used to land in the transcript as an
+  answer, with nothing built. The written-out call is now read (a real name from the tools this request offered,
+  arguments as an object or a JSON string), the echoed schemas are ignored, and the call runs like any other.
+  The status line says it happened once, and that `--jinja` is what makes tool calling native.
+- **"Build for release and check for errors" now builds.** The model writes `release: true` together with a
+  check mode; honoring the check would return success with no firmware. `release: true` always builds — a release
+  image only exists if it was built — and `check` is the one used by a request that is only a check.
+
+## [0.19.26] - 2026-12-05
+
+### Changed
+
+- **Tools are on by default, and the switch is where the assistant's own switch is.** A **Tools on** checkbox now
+  sits beside *AI assist is on/off*; unticking it is the whole of turning file-system, terminal and build access
+  off (the separate settings-block checkbox and the action-bar **Tools** button are gone — one setting, one
+  control). `rustyPlatform.assistant.tools` defaults to `true`, and only an explicit `false` disables it, the same
+  way `showDiff` works: a missing or unreadable value is not an opt-out.
+
+## [0.19.25] - 2026-12-05
+
+### Added
+
+- **The assistant can build the project.** A `build_project` tool runs the same `cargo build` the palette runs —
+  `--release` when asked, `cargo check` for the faster pass — inside the extension host, with the ESP toolchain
+  environment (`espEnv()`) for an ESP project, and returns the compiler's own `file:line:column` errors instead
+  of a summary. Asked to "build the project for release", the model now does it and reads the result, rather
+  than answering that it has no access to a build environment or the source files.
+- **A conversation with tools on is told so.** The chat's system message now carries a paragraph naming the
+  tools (`read_file`, `write_file`, `list_directory`, `run_command`, `build_project`), saying that using them is
+  the expected answer rather than a refusal, and that a result must never be invented. With tools off the prompt
+  is unchanged.
+
+## [0.19.24] - 2026-12-05
+
+### Added
+
+- **The assistant can look instead of guess: tools for the file system and the terminal.** Off by default, and
+  switched on with the **Tools** button above the question box or *AI tools: file system and terminal access* in
+  the panel's settings (`rustyPlatform.assistant.tools`). With it on, the model may ask to `read_file`,
+  `write_file`, `list_directory` or `run_command` inside the open workspace, the conversation shows each request
+  and its result, and the answer can be about what is actually on disk — "is there a `main.rs`?", "run
+  `cargo check`". Every path is confined to a workspace folder, a command is capped at 60 seconds, a file read at
+  200 KB and a single result at 50 KB, and one turn may take at most 10 tool steps. The setting is a real
+  capability: only switch it on for a machine where you accept that a model can change files and run commands.
+- **Streamed tool calls are reassembled, and a non-streaming server's are read too**, so the same loop works
+  against `llama-server`, LM Studio and Ollama. The tool results are sent back as the answers to the assistant
+  message that asked for them, which is the shape OpenAI-compatible servers require.
+
+### Fixed
+
+- **The editor no longer shows `Cannot find name 'AbortController'` (and `fs`, `process`, `Buffer`) in the AI
+  panel.** The repo's `tsc` 5.6 picked up `@types/node` implicitly; TypeScript 7, as shipped in the editor, does
+  not. Both `tsconfig.json` and `tsconfig.webview.json` now name `node` in `types`, so the panel compiles the
+  same way in the editor as on the command line.
+
 ## [0.19.23] - 2026-11-28
 
 ### Fixed

@@ -8,6 +8,11 @@
             "DOM",
             "DOM.Iterable"
         ],
+        // The designer's host-side modules (`src/designer/editor.ts`, `src/commands/terminal.ts`) use Node
+        // globals, and newer TypeScript no longer includes `@types/node` unless it is named.
+        "types": [
+            "node"
+        ],
         "strict": true,
         "noUnusedLocals": true,
         "noUnusedParameters": true,

@@ -16,6 +16,7 @@ const {
     assistLanguageOfDocument,
     assistLanguageOfProject,
     chatSystemPrompt,
+    chatToolGuidance,
     codeFenceFor,
     cppAssistExamples,
     isCodeBlockFor,
@@ -91,4 +92,17 @@ test('every //~ keyword a sketch offers answers with a compilable-looking exampl
     contains(unknown, 'struct', 'and names the ones that work');
     // The trigger is matched case-insensitively, because a person types `//~ Struct` as often as `//~ struct`.
     contains(cppAssistExamples('STRUCT'), '```cpp', 'the keyword is read case-insensitively');
+});
+
+test('the tool paragraph says what the model may do, so it stops refusing to build', () => {
+    const guidance = chatToolGuidance();
+    contains(guidance, 'have tools in this conversation', 'the fact that changes the answer');
+    contains(guidance, '`read_file`', 'the tools by name');
+    contains(guidance, '`build_project`', 'including the one that compiles the project');
+    contains(guidance, '`release: true`', 'and how to ask for a release build');
+    contains(guidance, 'instead of saying you cannot', 'against the refusal it exists to prevent');
+    contains(guidance, 'Never report a result you did not receive', 'and against inventing one');
+
+    // The plain chat prompt is what a conversation without tools sends, so it must not promise tools.
+    notContains(chatSystemPrompt('rust'), 'build_project', 'a conversation with tools off is not told it can build');
 });

@@ -5,6 +5,12 @@
         "lib": [
             "ES2022"
         ],
+        // Named explicitly: newer TypeScript (7.x, as shipped in the editor) no longer picks up every
+        // `node_modules/@types` package on its own, which left `AbortController`, `process`, `fs` and
+        // `Buffer` unresolved in the editor while `tsc` 5.6 compiled them fine.
+        "types": [
+            "node"
+        ],
         "outDir": "out",
         "rootDir": "src",
         "sourceMap": true,

@@ -50,6 +50,28 @@ export function codeFenceFor(language: AssistLanguage): string {
 }
 
 /**
+ * What the model may *do*, appended to the chat's system message when the assistant's tools are switched on.
+ *
+ * WHY THIS IS A PROMPT AND NOT ONLY A `tools` FIELD. A small model asked to "build the project" answers from its
+ * priors — "I don't have access to a build environment or the actual source files" — unless it is told, in the
+ * same breath as the question, that it does. The tool schemas say what the tools are; this says that using them
+ * is the expected answer rather than a refusal, and that a result may not be invented (2026-12-05, on a real
+ * ESP32 project: the model refused a release build that the extension could have run in ten seconds).
+ */
+export function chatToolGuidance(): string {
+    return (
+        'You have tools in this conversation, and they run on the developer\'s own machine, in the open ' +
+        'workspace: `list_directory` and `read_file` to look at the project, `write_file` to change a file, ' +
+        '`run_command` to run a shell command, and `build_project` to compile the project (pass `release: ' +
+        'true` for a release build; `mode: "check"` only type-checks and leaves nothing to flash). Use them ' +
+        'instead of saying you cannot see the files or reach a build environment — that is exactly what they ' +
+        'are for. Read a file before you change it, and do not rewrite files the project generates. Never ' +
+        'report a result you did not receive: if a tool fails, say what it said. When a build fails, take the ' +
+        'first error it reported, fix that, and build again.'
+    );
+}
+
+/**
  * The system message for a free-form question.
  *
  * Everything true of both languages is stated once; what differs is the framework, the project's own files and

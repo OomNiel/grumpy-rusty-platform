@@ -30,7 +30,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { test, ok, equal, contains } = require('../../lib/harness');
+const { test, ok, notOk, equal, contains } = require('../../lib/harness');
 const { repoRoot } = require('../../lib/harness');
 
 const ASSISTANT = 'rustyPlatform.assistant.';
@@ -478,4 +478,36 @@ test('the one-line answer budget belongs to the line fix, not to the chat', () =
     ok(/const fresh = await configWithEndpoint\(assistantConfig\(\)\)/.test(editor), 'the retry re-reads the address');
     ok(/maxTokens: cfg\.maxTokens, temperature: cfg\.temperature/.test(editor),
         'and keeps the request\'s own answer budget');
+});
+
+// The same rule as the editor's in-process builds: the model's own `build_project` tool starts cargo inside the
+// extension host, so an ESP project needs espup's environment there too. Without it the tool reports a linker
+// failure that is not the project's fault, and the model "fixes" code that was never broken.
+test('the assistant\'s build tool is handed espup\'s environment', () => {
+    const text = sourceOf('src/ai/assistantTools.ts');
+    ok(text !== '', 'the tools are where the build tool lives');
+    const calls = text.match(/buildProject\([^\n]*/g) ?? [];
+    ok(calls.length >= 1, `the build tool builds in-process (found ${calls.length})`);
+    for (const call of calls) {
+        ok(call.includes('espEnv()'), `the build tool needs the ESP environment: ${call.trim()}`);
+    }
+});
+
+// Asked 2026-12-05: *"Place a 'Tools On' checkbox in the AI Assistant panel (next to the existing 'AI assist
+// on/off checkbox). Default is On."* The switch is the only control for the setting, so it has to exist in the
+// row the assistant's own switch lives in, save on change, and be backed by a manifest default of on — a
+// checkbox that is drawn but not saved is how the panel's settings drifted before (2026-10-13).
+test('the Tools On switch sits beside the assistant switch and defaults to on', () => {
+    const html = sourceOf('src/ui/aiChatView.ts');
+    const row = /<div class="row" id="assistSwitch">([\s\S]*?)<\/div>/.exec(html);
+    ok(row, 'the switch row is still there');
+    contains(row[1], 'id="toolsOn"', 'the Tools On checkbox is in the same row as the assistant switch');
+    contains(row[1], 'Tools on', 'and says so');
+    contains(html, "document.getElementById('toolsOn').addEventListener('change'", 'and it saves when it is changed');
+    contains(html, 'settings: { tools: event.target.checked }', 'to the manifest key, not a copy of it');
+    notOk(html.includes('id="aiTools"'), 'and there is no second checkbox for the same setting');
+
+    const spec = PACKAGE.contributes.configuration.properties[`${ASSISTANT}tools`];
+    ok(spec, 'the manifest declares the setting');
+    equal(spec.default, true, 'on by default, which is what the switch must show on a fresh window');
 });

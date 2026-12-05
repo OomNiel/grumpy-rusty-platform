@@ -10,7 +10,7 @@
  * rather than the user's code.
  */
 
-const { test, ok, notOk, equal, contains } = require('../../lib/harness');
+const { test, ok, notOk, equal, contains, notContains } = require('../../lib/harness');
 const { compiled } = require('../../lib/harness');
 const {
     parseCargoMessages,
@@ -20,6 +20,9 @@ const {
     resolveInProject,
     environmentFailure,
     firstCargoError,
+    cargoBuildArgs,
+    buildReport,
+    buildRequestMode,
 } = compiled('ai/cargoMessages');
 
 const PROJECT = '/proj';
@@ -213,4 +216,69 @@ test('a build that never reached the code says so, and says what to do', () => {
     // A normal compiler error is not an environment failure, and neither is silence.
     equal(environmentFailure('error[E0425]: cannot find value `x` in this scope'), undefined);
     equal(environmentFailure(''), undefined);
+});
+
+test('the release flag is a request to cargo, and only when it is asked for', () => {
+    equal(cargoBuildArgs('build'), ['build', '--message-format=json', '--quiet'], 'a debug build has no --release');
+    equal(cargoBuildArgs('build', true), ['build', '--message-format=json', '--quiet', '--release'], 'a release build does');
+    equal(cargoBuildArgs('check', true), ['check', '--message-format=json', '--quiet', '--release'], 'and so does a release check');
+});
+
+test('a build is reported as what happened, with the errors a fix needs', () => {
+    const okBuild = buildReport(
+        { ok: true, diagnostics: [], projectErrors: [], errors: 0, warnings: 0, skipped: 0 },
+        { label: 'cargo build --release' }
+    );
+    contains(okBuild, 'cargo build --release succeeded', 'the command that ran');
+
+    const broken = buildReport(
+        {
+            ok: false,
+            diagnostics: [
+                { file: PROJECT + '/src/main.rs', line: 12, column: 5, severity: 'error', code: 'E0425', message: 'cannot find value `x`' },
+                { file: PROJECT + '/src/main.rs', line: 3, column: 1, severity: 'warning', code: 'unused_variables', message: 'unused variable: `y`' },
+            ],
+            projectErrors: [{ code: '', message: 'could not compile `weatherclock`' }],
+            errors: 2,
+            warnings: 1,
+            skipped: 0,
+        },
+        { label: 'cargo build --release', maxItems: 5 }
+    );
+    contains(broken, 'cargo build --release failed with 2 errors and 1 warning', 'the counts lead');
+    contains(broken, `${PROJECT}/src/main.rs:12:5: error[E0425]: cannot find value \`x\``, 'the located error, exactly as an editor would show it');
+    contains(broken, 'error: could not compile `weatherclock`', 'and the error with no place of its own');
+    notContains(broken, 'unused variable', 'a failed build is read for its errors, not its warnings');
+});
+
+test('a build that could not run says so instead of pretending it failed', () => {
+    const report = buildReport(
+        { ok: false, diagnostics: [], projectErrors: [], errors: 0, warnings: 0, skipped: 0, failure: '`cargo` was not found' },
+        { label: 'cargo build' }
+    );
+    equal(report, 'cargo build did not run: `cargo` was not found', 'the reason, with no invented diagnostics');
+});
+
+test('a long error list is cut, and the count left out is stated', () => {
+    const diagnostics = [];
+    for (let i = 0; i < 30; i += 1) {
+        diagnostics.push({ file: `${PROJECT}/src/main.rs`, line: i + 1, column: 1, severity: 'error', code: 'E0308', message: `error ${i}` });
+    }
+    const report = buildReport(
+        { ok: false, diagnostics, projectErrors: [], errors: 30, warnings: 0, skipped: 0 },
+        { label: 'cargo build', maxItems: 4 }
+    );
+    equal((report.match(/error\[E0308\]/g) ?? []).length, 4, 'four are shown');
+    contains(report, '26 more errors not shown', 'and the rest are counted, not silently dropped');
+});
+
+test('a release request is a build, even when the model also asks to check', () => {
+    // The observed call (2026-12-05): {"release": true, "mode": "check"} — a developer asking for a release build
+    // gets no firmware from a check, so release wins.
+    equal(buildRequestMode({ release: true, mode: 'check' }), 'build', 'release wins over a check mode');
+    equal(buildRequestMode({ release: true, check: true }), 'build', 'and over the older boolean');
+    equal(buildRequestMode({ mode: 'check' }), 'check', 'a check on its own is a check');
+    equal(buildRequestMode({ check: true }), 'check', 'and so is the older boolean');
+    equal(buildRequestMode({}), 'build', 'nothing asked means build');
+    equal(buildRequestMode({ mode: 'build' }), 'build', 'and build is build');
 });

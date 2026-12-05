@@ -51,6 +51,28 @@ export interface BuildResult {
 /** How long a cold embedded build is allowed to take before it is called a timeout. */
 export const BUILD_TIMEOUT_MS = 10 * 60 * 1000;
 
+/**
+ * Which cargo mode a `build_project` request means.
+ *
+ * `release: true` always means **build**: the only way to get a release image is to build it, and a model that
+ * hears "build for release and check for errors" writes `release: true` *and* a check mode (seen 2026-12-05).
+ * Honouring the check would report success with nothing to flash, so `release` wins. A check is still available
+ * for the requests that are only a check.
+ */
+export function buildRequestMode(args: { release?: unknown; mode?: unknown; check?: unknown }): 'build' | 'check' {
+    if (args.release === true) return 'build';
+    if (args.mode === 'check' || args.check === true) return 'check';
+    return 'build';
+}
+
+/**
+ * The cargo arguments for a build: machine-readable messages, quiet spinner, and `--release` when the build
+ * is the optimized one that gets flashed. Pure, so the flag order is pinned without spawning cargo.
+ */
+export function cargoBuildArgs(mode: 'build' | 'check', release = false): string[] {
+    return [mode, '--message-format=json', '--quiet', ...(release ? ['--release'] : [])];
+}
+
 /** Diagnostics whose file is not the project's own source (dependencies, `target/`, …). */
 export function isProjectSource(file: string, projectDir: string): boolean {
     const rel = relativeInside(projectDir, file);
@@ -229,6 +251,58 @@ export function firstCargoError(stderr: string): string | undefined {
         if (/^error(\[[A-Za-z0-9_]+\])?:/.test(line)) return line;
     }
     return undefined;
+}
+
+/**
+ * One build, written out for a model to act on.
+ *
+ * This is the answer the `build_project` tool gives back: whether it worked, then the errors by
+ * `file:line:column` so a fix needs no guessing, then how many were left out. Warnings are only listed when
+ * the build succeeded — a failed build is read for its errors, and a warning list in front of them buries
+ * what needs fixing.
+ *
+ * Pure and bounded: a broken build can produce hundreds of diagnostics, and the transcript has one budget.
+ */
+export function buildReport(
+    result: BuildResult,
+    options: { label?: string; maxItems?: number; maxBytes?: number } = {}
+): string {
+    const label = options.label ?? 'cargo build';
+    const maxItems = options.maxItems ?? 20;
+    const maxBytes = options.maxBytes ?? 20_000;
+    if (result.failure) return `${label} did not run: ${result.failure}`;
+    const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const lines: string[] = [
+        result.ok
+            ? `${label} succeeded${result.warnings ? ` with ${plural(result.warnings, 'warning')}` : ''}.`
+            : `${label} failed with ${plural(result.errors, 'error')}` +
+              `${result.warnings ? ` and ${plural(result.warnings, 'warning')}` : ''}.`
+    ];
+    // A failed build is read for what broke; a successful one is read for what it complained about.
+    const wanted = result.ok ? 'warning' : 'error';
+    const shown = result.diagnostics.filter((d) => d.severity === wanted).slice(0, maxItems);
+    for (const d of shown) {
+        const code = d.code ? `[${d.code}]` : '';
+        lines.push(`${d.file}:${d.line}:${d.column}: ${d.severity}${code}: ${d.message}`);
+    }
+    let listed = shown.length;
+    if (!result.ok) {
+        for (const p of result.projectErrors.slice(0, Math.max(0, maxItems - listed))) {
+            const code = p.code ? `[${p.code}]` : '';
+            lines.push(`error${code}: ${p.message}`);
+            listed += 1;
+        }
+    }
+    const total = result.ok ? result.warnings : result.errors;
+    if (total > listed) {
+        lines.push(`(${total - listed} more ${wanted}${total - listed === 1 ? '' : 's'} not shown.)`);
+    }
+    if (result.stderr) lines.push('cargo said:', result.stderr);
+    let text = lines.join('\n');
+    if (text.length > maxBytes) {
+        text = `${text.slice(0, maxBytes)}\n… (output truncated at ${maxBytes} characters)`;
+    }
+    return text;
 }
 
 /**

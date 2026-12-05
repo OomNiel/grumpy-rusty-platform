@@ -440,6 +440,7 @@ Nothing leaves your machine. No API keys.
 | `maxTokens` | 4096 | Max answer tokens |
 | `temperature` | 0.2 | Sampling temp |
 | `showDiff` | true | Review diff before apply |
+| `tools` | true | Tools on: file-system, terminal and build access for the model |
 | `verifyAfterApply` | true | Offer cargo check after apply |
 | `conventions` | [] | House rules |
 | `ignoreHostCheck` | false | Run despite host check |
@@ -452,6 +453,7 @@ Nothing leaves your machine. No API keys.
 - **Probe not detected**: install udev rules, update probe firmware, check USB cable.
 - **ESP flash fails**: verify `espflashPath`, serial port, board in bootloader mode.
 - **AI model won't load**: run **Status and Hardware Check**; check host RAM/VRAM; use *Use it anyway* if needed.
+- **The AI writes a JSON tool call instead of running it**: the `llama-server` in front of the model was started without `--jinja`, so it has no native tool calling — the tool schemas go to the model as text and it answers in kind. The assistant still reads that call and runs it; for native tool calling, add `--jinja` to the server's arguments (LM Studio does this itself).
 - **Designer pictures missing**: ensure files exist in project; SD images need card enabled.
 - **Clock not syncing**: ensure serial monitor not occupying port; check UTC offset setting; for Wi-Fi designs check the credentials were set *and* that the build came from the extension (see §13 — the SSID is baked in at compile time, and a terminal `cargo build` ships `YOUR_WIFI_SSID`).
 - **rust-analyzer shows a `build.rs` panic about `xtensa-esp32-elf-gcc`**: projects made before 0.19.23 panicked there. Update the project's `build.rs` to the current one (or regenerate the project). From 0.19.23 the missing linker is a `cargo:warning` and checking works without it — `cargo check` never links.
