@@ -9173,3 +9173,44 @@ between all recovered the call; the follow-up (assistant `tool_calls` + `tool` r
 Also fixed on the way: the editor showed `Cannot find name 'AbortController'` in the panel because TypeScript 7
 (what the editor ships) no longer includes `@types/node` implicitly while `tsc` 5.6 does. Both tsconfigs now name
 `node` in `types`.
+
+### 191. A tool call cut off mid-JSON, a view that warned, and chats that belong to the project (0.19.28–0.19.34, 2026-12-07)
+
+**The giant JSON error.** Asking the assistant for a whole new module on `ESP32-035-WeatherClock` produced
+`The tool arguments were not valid JSON: {"path":"src/weather.rs","content":"use embassy_time…` followed by
+thousands of characters of half-written Rust. The cause was measured against the running llama-server, not
+guessed: `finish_reason: "length"`, with the arguments of the `write_file` call stopping inside the `content`
+string at the 5120-token budget. The extension executed the half-written call anyway (a write that happened to
+parse would have landed half a file) and `parseArgs` threw the raw text into the transcript. Now a call whose
+arguments do not close is **not run**: the model gets a bounded, specific error (`describeIncompleteToolCall`,
+pure in `assistant.ts`) and one retry; a second cut-off ends the turn with the budget, the size that arrived and
+the setting to raise (`describeIncompleteToolCallStop`). `describeBadArguments` bounds the old dump — reason,
+length, head and tail. `write_file` gained `append: true`, because "write less" is not advice a model can follow
+for a file that is simply long. The budget ceiling moved 8192 → 16384 and its default 4096 → 8192; the panel's
+Save already clamped to 16384 while `normalizeAssistantConfig` silently reduced it to 8192, which is how "I raised
+it and nothing changed" was possible.
+
+**The empty view's dead-code warning.** A new view with nothing in it compiled with `variant YRToday is never
+constructed`: the generated `View` enum names every view, but only the per-view visibility loop constructs one,
+and an empty view has no loop. The variant is API the app switches to (`design.show_view(View::YRToday)`), so the
+enum carries `#[allow(dead_code)]` like every other may-or-may-not-be-called item in that file — verified with
+`cargo check` on the real project, warning present with the attribute removed and gone with it.
+
+**Chats in the project, not in the machine.** The store was one `ai-chats.json` in `globalStorage`, capped at the
+newest **50 chats across every project** — so a busy project dropped another project's history, and a reinstall
+lost the lot. Each conversation is now `<root>/chats/<id>.json`, written after every turn and listed by the
+panel's existing selector; nothing is capped (only a conversation's 200 turns). `chats/` is appended to the
+project's `.gitignore` on first write. The old global file is read once per project — the `chats/` folder's
+existence is the marker, so a chat deleted since is never resurrected — and chats had with no folder open stay in
+`globalStorage`, because there is no project to put them in. The IO lives in `ai/chatFiles.ts` (no `vscode`
+import, so t1 tests it against temp directories); the decisions stayed in `chatStore.ts`, which lost `MAX_CHATS`
+and `prune`. Chat ids are reduced to plain file names before use, so an id from a hand-edited file cannot name a
+path outside `chats/`.
+
+Also in this range: **Internet on** (`web_search`/`fetch_web_page`, public `http(s)` only, page text fenced as
+untrusted), model deletion from the picker, and the panel-script syntax error that had disabled every button.
+
+Verified: t1 1395 passed, `tsc` clean, the truncated-call and append paths exercised through the real
+`chatWithTools` loop with a stubbed server, the migration run against the user's real `ai-chats.json` (2 chats
+for `ESP32-035-WeatherClock` moved into `chats/`), and `cargo check` of the ESP32 project before/after the
+designer fix.

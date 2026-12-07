@@ -296,9 +296,14 @@ export async function panelState(fresh = false): Promise<PanelState> {
     if (fresh) scanned = [];
     // Asked with a cache and a short patience (2026-09-17): this runs on every panel open, save and focus, and
     // the first `lms` call of a session starts LM Studio's service on the way — 20 s per call, twice per state,
-    // which is what made ⚙ Code Fix/AI-Assist Settings crawl the first time it was opened after a reload. `fresh` is the user's own
-    // Refresh list, so that one asks in full; the load and import flows do the same.
-    const found = await discover(fresh ? { maxAgeMs: 0, cliTimeoutMs: 20000 } : { maxAgeMs: 15000, cliTimeoutMs: 3000 });
+    // which is what made ⚙ Code Fix/AI-Assist Settings crawl the first time it was opened after a reload.
+    //
+    // `fresh` means "do not reuse the cached answer", NOT "wait as long as it takes" (changed 2026-12-07). It
+    // used to ask with a 20-second timeout, and on a machine where the `lms` helper never answers that made the
+    // panel itself look dead: every Save and every panel open waited 20 s before drawing anything, so a click
+    // appeared to do nothing. The answer comes back marked incomplete instead, and the flows that genuinely
+    // want a full answer (the model picker, a Load) ask for one themselves.
+    const found = await discover(fresh ? { maxAgeMs: 0, cliTimeoutMs: 4000 } : { maxAgeMs: 15000, cliTimeoutMs: 3000 });
     const lookup = llamaServerBinary(cfg.get<string>('llamaServerPath', ''));
     const ownServer = ownLlamaServerStatus();
     // Cached for 15 s inside the probe: a state refresh happens on every panel open, save and focus, and
@@ -364,7 +369,7 @@ export async function panelState(fresh = false): Promise<PanelState> {
             contextLength: cfg.get<number>('loadContextLength', 0) || recommended.contextLength,
             gpu: cfg.get<string>('loadGpu', '') || recommended.gpu,
             ttlSeconds: cfg.get<number>('loadTtlSeconds', -1) >= 0 ? cfg.get<number>('loadTtlSeconds', -1) : recommended.ttlSeconds,
-            maxTokens: cfg.get<number>('maxTokens', 4096),
+            maxTokens: cfg.get<number>('maxTokens', 8192),
             timeoutSeconds: cfg.get<number>('timeoutSeconds', 60),
             recommended: {
                 contextLength: recommended.contextLength,
@@ -947,7 +952,7 @@ export async function saveAiSettings(input: PanelAiRequest): Promise<void> {
     if (input.conventions !== undefined) {
         await cfg.update('conventions', parseConventionsText(input.conventions), target);
     }
-    await cfg.update('maxTokens', Math.min(16384, Math.max(64, Math.round(input.maxTokens) || 4096)), target);
+    await cfg.update('maxTokens', Math.min(16384, Math.max(64, Math.round(input.maxTokens) || 8192)), target);
     await cfg.update('timeoutSeconds', Math.min(600, Math.max(5, Math.round(input.timeoutSeconds) || 60)), target);
     await cfg.update('loadContextLength', Math.max(0, Math.round(input.contextLength) || 0), target);
     await cfg.update('loadGpu', /^(auto|off|max|0\.\d+)$/.test(input.gpu) ? input.gpu : 'auto', target);

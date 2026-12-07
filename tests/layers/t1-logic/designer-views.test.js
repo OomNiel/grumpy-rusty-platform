@@ -191,6 +191,25 @@ test('the generated ui.rs is where a view lives', () => {
     notContains(single, 'View::', 'and no view enum at all');
 });
 
+test('a view with no widgets still gets its variant, without a dead-code warning', () => {
+    // Reported 2026-12-07: a brand-new view with nothing dropped in it compiled with
+    //   warning: variant `YRToday` is never constructed
+    //   note: `View` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored
+    // because the only code that constructs a variant is the per-view visibility loop, and an empty view has
+    // no loop at all. The variant is still the name the app switches to, so it is API, not dead code: the enum
+    // carries the same `#[allow(dead_code)]` every other may-or-may-not-be-called item in the file carries.
+    const doc = twoViewDocument();
+    doc.views.push({ id: 'log', label: 'Log' });
+    const ui = emitUiRs(doc);
+    contains(ui, '    Log,', 'the empty view is still a variant the app can name');
+    notContains(ui, 'View::Log', 'and nothing in the generated code constructs it -- which is what warned');
+    contains(
+        ui,
+        '#[allow(dead_code)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum View {',
+        'so the enum allows it, on the enum and not on one variant',
+    );
+});
+
 test('adding, renaming and deleting a view are edits, and each is one undo step', () => {
     const start = initialState(document([widget('title', 'label', { x: 0, y: 0, width: 40, height: 20 })]));
     equal(freeViewId(start.document), 'view2', 'the first free name');

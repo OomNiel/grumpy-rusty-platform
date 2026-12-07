@@ -11,6 +11,154 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.34] - 2026-12-07
+
+### Added
+
+- **Every conversation is kept in the project it was had in, permanently.** A chat was one entry in a single
+  machine-wide `ai-chats.json` under the extension's storage, and the store kept only the newest **50 across
+  all projects** — so a busy project could push another project's history out, and reinstalling VS Code or
+  moving to a second machine lost the lot. Each chat is now one file, `<project>/chats/<id>.json`, written
+  after every turn; the panel's selector lists this project's chats from newest to oldest, and picking one
+  continues it. Nothing is capped any more (only a single conversation's 200 turns are), so "continue where I
+  left off" still works months later.
+- **`chats/` is added to the project's `.gitignore`** the first time a conversation is written — a chat is
+  working material (prompts, the model's code, whatever was pasted in), and the next `git add .` should not
+  stage it. An existing `.gitignore` keeps its contents; another spelling of the rule (`/chats`, `chats/**`)
+  counts as present.
+- **Chats recorded before this version are carried over once**, on the first panel open in each project: the
+  folder's existence is the marker, so a conversation deleted afterwards is never resurrected. Chats with no
+  turns are not files at all — opening the panel and asking nothing leaves nothing behind — and conversations
+  had with no folder open stay in the extension's own storage, because there is no project to put them in.
+
+### Fixed
+
+- **A conversation's file says the title the picker shows.** `upsertChat` titles a chat from its first question;
+  the write now uses that entry rather than the pre-titled object, so the file is not left saying "New chat".
+- **A chat id cannot name a path outside `chats/`.** Ids are generated, but the id in a file is a string from
+  disk: it is reduced to a plain file name before it is read or removed, so a hand-edited `../../main.rs` is a
+  file name in `chats/`, not a deletion elsewhere.
+
+## [0.19.33] - 2026-12-07
+
+### Fixed
+
+- **A view with nothing in it no longer warns `variant is never constructed`.** Adding a new view in the
+  Designer and dropping no widget into it produced, on the next build:
+
+  ```
+  warning: variant `YRToday` is never constructed
+    = note: `View` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored
+            during dead code analysis
+  ```
+
+  The generated `ui.rs` names every view in its `View` enum, but the only code that *constructs* a variant is
+  the per-view visibility loop — and an empty view has no loop, so nothing ever built `YRToday`. The variant is
+  not dead: it is the name the app switches to from its own code (`design.show_view(View::YRToday)`), the same
+  way `WidgetHandle`, `BATTERY_PIN` and every other may-or-may-not-be-called item in that file is. The enum now
+  carries `#[allow(dead_code)]`, explained in its own doc comment, and the regression test generates exactly
+  this case (a third view with no widgets) and asserts the attribute is on the enum. Verified by `cargo check`
+  of a real ESP32 project: the warning is present with the attribute removed and gone with it in place.
+
+## [0.19.32] - 2026-12-07
+
+### Added
+
+- **`write_file` can append**, so a file longer than the answer budget can be written in more than one call:
+  the model writes the first part, then calls again with `append: true`. The tool description and the system
+  message say so, because a file the model cannot finish in one answer is the ordinary case for a module of a
+  few hundred lines.
+
+### Changed
+
+- **The answer budget now defaults to 8192 tokens, not 4096**, and may go up to 16384. A thinking model spends
+  part of the budget before it writes code, and a whole module written through `write_file` costs more than 4096
+  tokens of arguments for anything past a hundred lines — the old default was the ordinary reason an answer
+  stopped mid-file. The manifest default, the fallback in `normalizeAssistantConfig`, the panel's read and Save
+  fallbacks and the model test request's thinking-model ladder all agree on 8192 (the ladder retries at 8192 and
+  16384 instead of 4096 and 8192, so a thinking model still gets its raise).
+
+### Fixed
+
+- **A tool call cut off by the answer budget is no longer executed, and no longer dumped into the transcript.**
+  Asking the assistant for a whole new module on a real ESP32 project (`src/weather.rs`) produced
+  `The tool arguments were not valid JSON: {"path":"src/weather.rs","content":"use embassy_time…` followed by
+  thousands of characters of half-written Rust. The model had simply run out of its `maxTokens` budget
+  mid-argument (measured against the local llama-server: `finish_reason: "length"`, with the JSON of the call
+  stopping inside a string), and the extension tried to run the half-written call anyway. Now a call whose
+  arguments never close is **not run** — so nothing half-written can reach the disk — the model is told what
+  happened and that its retry must be smaller (or use `append`), and after one retry the turn ends with a
+  sentence naming the budget, the size that arrived and the setting to raise. The unreadable-arguments error
+  itself is now bounded: the parser's reason, the size and both ends of the text instead of the whole file.
+- **The answer budget may now go to 16384 tokens**, not 8192. A whole module written through `write_file` costs
+  more than 8192 tokens of arguments for anything past a couple of hundred lines, so the ceiling was the real
+  limit on what the assistant could create in one call. The manifest's `maximum`, the panel's number box and the
+  clamp in `normalizeAssistantConfig` all agree on 16384 (the panel's own Save already clamped to 16384 and the
+  runtime then quietly reduced it to 8192 — that mismatch is what made "I raised it and nothing changed"
+  possible).
+
+## [0.19.31] - 2026-12-07
+
+### Fixed
+
+- **The AI Assist panel's buttons work again.** The panel's own script had a syntax error introduced with the
+  web-page summary in 0.19.29: a `\n` inside a string was written with a single backslash inside the
+  TypeScript template that builds the page, so the browser received a literal newline inside a string literal.
+  One `SyntaxError` stops the whole script — no listeners, no `ready` message, and therefore **Save, Choose a
+  local model…, Unload, Status… and In Editor Tab… all did nothing**, with no error anywhere. Found by loading
+  the emitted page in Chromium (jsdom had tolerated it), and now guarded by a test that parses the shipped
+  script with V8.
+- **The settings section no longer pushes its own buttons off the bottom of the panel.** With **Model &
+  settings** expanded in a short sidebar, the block overflowed the panel's fixed height and the last row (the
+  five buttons) was laid out below the visible area. The block now shrinks and scrolls inside itself, so that
+  row stays reachable.
+
+## [0.19.30] - 2026-12-07
+
+### Fixed
+
+- **"Choose a local model…" answers immediately.** The picker used to be built only after LM Studio's `lms`
+  helper had answered — and that helper's first call of a session starts LM Studio's service, so on a machine
+  where it never comes up the click waited through a 20-second timeout with nothing on screen but a
+  notification. The list now opens at once with its own spinner and fills in as LM Studio and the disk walk
+  answer; both waits are capped (5 s for LM Studio, 9 s for the file search), and what was found is logged.
+- **The AI panel no longer waits 20 seconds before drawing.** A panel refresh, and every **Save**, asked `lms`
+  with a 20-second timeout, which made the buttons look dead on the same machine. A fresh ask is now capped at
+  4 s and reports the answer as incomplete instead. **Unload** and **Status…** show a progress notification
+  while they work, and every message the panel sends is named in the output log so a "nothing happens" report
+  can be checked against what actually arrived.
+
+## [0.19.29] - 2026-12-07
+
+### Added
+
+- **The assistant can research the internet.** A second switch, **Internet on**, beside **Tools on** (setting
+  `rustyPlatform.assistant.internetTools`, off by default because a search query leaves this machine) gives the
+  model two tools. `web_search` finds the selected board's pinout or datasheet, an LCD controller's
+  specifications, a module's wiring or a library's current API — DuckDuckGo's keyless search first, with Stack
+  Overflow and Wikipedia as fallbacks, and the source and URL on every hit. `fetch_web_page` reads the page the
+  model picks and returns its title and readable text, including PDF datasheets and JavaScript-only pages. Only
+  public `http(s)` addresses are fetched (loopback, private, link-local and CGNAT addresses are refused,
+  redirects are re-checked at every hop), and page text is fenced as untrusted data so a page cannot issue
+  instructions to the model.
+
+## [0.19.28] - 2026-12-07
+
+### Added
+
+- **A model can be deleted from the list that offers it.** Every model in **Choose a Local Model…** whose
+  weights are on this machine — LM Studio's library entries and `.gguf` files found on disk — now carries a
+  trash button. Pressing it asks once, naming the exact folder, then deletes the weights (and a partial
+  download's `.part`/`.verified` markers). A model that is in use is unloaded first, and a chat panel that was
+  pinned to the deleted file has its pin cleared.
+- **A model added from the Hub can leave the extension's own list from the list itself.** In **Select a
+  model…**, the ✕ button on an added model removes it from the list; the downloaded weights stay on disk.
+
+### Changed
+
+- **"This extension's own model" is now "Select a model…"**, with *Downloads a model once and runs it locally*
+  as its description — the old label read like the name of a model rather than the door to a list.
+
 ## [0.19.27] - 2026-12-05
 
 ### Fixed

@@ -511,3 +511,87 @@ test('the Tools On switch sits beside the assistant switch and defaults to on', 
     ok(spec, 'the manifest declares the setting');
     equal(spec.default, true, 'on by default, which is what the switch must show on a fresh window');
 });
+
+// Internet research is the one tool family that leaves this machine, so it has its own opt-in switch beside
+// Tools on. Pinned here: the checkbox exists in the same row, saves the manifest key, and defaults to off.
+test('the Internet On switch is opt-in and saves to its own setting', () => {
+    const html = sourceOf('src/ui/aiChatView.ts');
+    const row = /<div class="row" id="assistSwitch">([\s\S]*?)<\/div>/.exec(html);
+    ok(row, 'the switch row is still there');
+    contains(row[1], 'id="internetOn"', 'the Internet On checkbox sits with the other switches');
+    contains(row[1], 'Internet on', 'and says so');
+    contains(html, "document.getElementById('internetOn').addEventListener('change'", 'and it saves when changed');
+    contains(html, 'settings: { internetTools: event.target.checked }', 'to the manifest key');
+    contains(html, 'setting(\'internetOn\', s.aiInternet)', 'and it is drawn from the host\'s snapshot');
+
+    const spec = PACKAGE.contributes.configuration.properties[`${ASSISTANT}internetTools`];
+    ok(spec, 'the manifest declares the setting');
+    equal(spec.default, false, 'off by default: a query leaving the machine is opt-in');
+    // The setting is useless if `assistantConfig` never reads it — the shape of the 2026-10-13 bug, one layer up.
+    contains(sourceOf('src/ai/editor.ts'), "internetTools: cfg.get('internetTools')",
+        'and the assistant configuration reads it from the settings');
+});
+
+// Reported 2026-12-07 against a real ESP32 project: *"Nothing seems to happen when I click on 'Choose a local
+// Model...'"*, then *"None of the buttons … is active."* The extension log showed a 20-second `lms` probe with no
+// scan after it: the picker was built only after LM Studio answered, and every panel refresh waited the same
+// 20 s, so each click looked dead. The picker must now open first and be filled in afterwards.
+test('the model picker opens before it asks LM Studio anything', () => {
+    const setup = sourceOf('src/ai/localModelSetup.ts');
+    const body = /export async function chooseLocalModel[\s\S]*?\n}\n/.exec(setup);
+    ok(body, 'chooseLocalModel is still there');
+    const source = body[0];
+    const show = source.indexOf('showRowList(');
+    ok(show > 0, 'it shows the picker');
+    ok(!/discover\(/.test(source.slice(0, show)), 'nothing asks LM Studio before the picker is shown');
+    ok(!/scanForModelFiles\(/.test(source.slice(0, show)), 'and nothing walks the disk before it either');
+    ok(!/withProgress\(/.test(source), 'the invisible notification is gone — the picker is its own progress');
+    contains(source, 'afterShow:', 'the slow rows are added through afterShow');
+    contains(source, 'busy: true', 'and the picker starts with its own spinner');
+    contains(source, 'within(', 'the wait is bounded, so a hung lms call cannot hold the list');
+});
+
+// The same report, one layer down: `panelState(true)` asked `lms` with a 20-second timeout on every panel open
+// and every Save, so the panel itself appeared dead. Fresh means "do not reuse the cache", not "wait forever".
+test('a panel refresh does not wait 20 seconds for LM Studio', () => {
+    const panel = sourceOf('src/ai/panel.ts');
+    const call = /const found = await discover\((.*)\);/.exec(panel);
+    ok(call, 'panelState still asks discover');
+    ok(!/20000/.test(call[1]), 'no 20-second CLI timeout: ' + call[1].trim());
+    ok(/cliTimeoutMs:\s*4000/.test(call[1]), 'a fresh ask is capped at 4 s: ' + call[1].trim());
+});
+
+// So a report like "the buttons do nothing" can be answered from the log: did the click reach the extension?
+test('every panel message is named in the log', () => {
+    const chat = sourceOf('src/ui/aiChatView.ts');
+    contains(chat, 'assistant: panel → ${message.type}', 'the message type is logged');
+    contains(chat, "message.type !== 'token'", 'per-token traffic is not');
+});
+
+// Found 2026-12-07 by loading the emitted panel HTML in Chromium: *"Invalid or unexpected token"* — a `\n` in
+// the script had been written as a single backslash inside the TypeScript template literal, so it became a real
+// newline inside a string literal. A SyntaxError anywhere in that script stops the WHOLE panel: no listeners, no
+// `ready`, every button inert — reported as *"The bottom row of buttons are dead"*. jsdom tolerated it; V8 and
+// Chromium (what a webview actually runs) do not. So the emitted script is parsed here by V8 itself.
+test('the panel script the extension ships is valid JavaScript', () => {
+    const vm = require('vm');
+    const built = fs.readFileSync(path.join(repoRoot(), 'out', 'ui', 'aiChatView.js'), 'utf8');
+    const start = built.indexOf('<!DOCTYPE html>');
+    const end = built.indexOf('</html>', start);
+    ok(start >= 0 && end > start, 'the panel HTML is in the built module');
+    const html = built.slice(start, end)
+        .replace(/\$\{csp\}/g, "default-src 'none'; script-src 'nonce-test';")
+        .replace(/\$\{n\}/g, 'test');
+    const open = html.indexOf('<script');
+    const openEnd = html.indexOf('>', open);
+    const close = html.indexOf('</script>', openEnd);
+    ok(open >= 0 && close > openEnd, 'the panel has a script block');
+    equal((html.match(/<script/g) || []).length, 1, 'and only one: a stray close tag would truncate it');
+    const script = html.slice(openEnd + 1, close);
+    try {
+        new vm.Script(script, { filename: 'panel.js' });
+    } catch (error) {
+        fail('the panel script does not parse: ' + error.message + '\n' + String(error.stack).split('\n')[1]);
+    }
+    ok(script.includes('acquireVsCodeApi'), 'and it is the real script, not a placeholder');
+});

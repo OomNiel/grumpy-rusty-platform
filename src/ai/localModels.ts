@@ -20,6 +20,7 @@
 // `defaultThreads` is the same rule the sidecar uses ("one less than the cores, capped at 8"), applied to
 // the user's own llama-server so the two runtimes cannot disagree about how many threads a machine wants.
 import { CONTEXT_ALLOWANCE_GB, defaultThreads, formatBytes, recommendedContextFor } from './modelSpecs';
+import * as path from 'path';
 // The one place "nothing is listening there" is decided, shared with the sentence the client writes. Added
 // deliberately: the rescue below, the hint next to it and the message itself must not drift apart.
 import { isNoAnswerError } from './assistant';
@@ -481,6 +482,27 @@ export function canImportFile(fileName: string): boolean {
     if (!/\.gguf$/i.test(name)) return false;
     if (/^mmproj[-_.]/i.test(name)) return false;
     return true;
+}
+
+/**
+ * The folder LM Studio keeps one model in: `<models root>/<key>/`.
+ *
+ * `lms ls` keys look like `publisher/model` or a bare `model-name`, and LM Studio's library mirrors that under
+ * `~/.lmstudio/models`. A key is text from a CLI, not a path this extension controls, so anything that would
+ * resolve outside the root — an absolute key, a `..` segment — is refused with `undefined` rather than followed.
+ * That is what lets "delete this model" act on LM Studio's entry without being able to be pointed elsewhere.
+ */
+export function lmStudioModelFolder(modelsRoot: string, key: string): string | undefined {
+    const root = path.resolve(modelsRoot);
+    const raw = String(key ?? '');
+    // An absolute key (a POSIX path or a Windows drive) is not a library name, whatever the CLI answered.
+    if (!raw || path.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return undefined;
+    // Both separators: a `..\..` key must not become an escape just because this runs on Windows.
+    const parts = raw.split(/[\\/]+/).filter((part) => part.length > 0 && part !== '.');
+    if (!parts.length || parts.includes('..')) return undefined;
+    const folder = path.resolve(root, ...parts);
+    if (folder === root || !folder.startsWith(root + path.sep)) return undefined;
+    return folder;
 }
 
 // ---------------- the panel's load options, for the built-in runtime ----------------

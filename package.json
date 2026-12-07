@@ -3,7 +3,7 @@
     "displayName": "Grumpy's Rusty Platform for VS Code",
     "description": "PlatformIO-style embedded development for RP2040/RP2350 (Raspberry Pi Pico) and ESP32/ESP32-S3 boards in Rust (Embassy, esp-hal, probe-rs, espflash).",
     "icon": "resources/grumpy.png",
-    "version": "0.19.27",
+    "version": "0.19.34",
     "publisher": "grumpy",
     "license": "MIT OR Apache-2.0",
     "repository": {
@@ -709,9 +709,9 @@
                 },
                 "rustyPlatform.assistant.maxTokens": {
                     "type": "number",
-                    "default": 4096,
+                    "default": 8192,
                     "minimum": 64,
-                    "maximum": 8192,
+                    "maximum": 16384,
                     "markdownDescription": "The longest answer the model may write. Thinking models spend this budget before writing any code, which is the usual reason a raise is needed."
                 },
                 "rustyPlatform.assistant.temperature": {
@@ -730,6 +730,11 @@
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Let the AI assistant model use tools: read and write files inside the open workspace, run commands in it, and build the project. Shown as **Tools on** beside the assistant switch. Switched off, the model answers from the prompt's context alone and cannot look anything up or build."
+                },
+                "rustyPlatform.assistant.internetTools": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Let the AI assistant use the internet: **web_search** finds datasheets, pinouts, display-controller specifications and module documentation, and **fetch_web_page** reads the page it chooses. Shown as **Internet on** beside **Tools on**. Off by default because a search query leaves this machine (the model itself still runs locally). Only public http(s) pages are read, and a page's text is treated as untrusted data."
                 },
                 "rustyPlatform.assistant.verifyAfterApply": {
                     "type": "boolean",

@@ -53,6 +53,7 @@ import {
     type SidecarBackend
 } from './modelSpecs';
 import { downloadProgressText, resumeFromBytes } from './localModels';
+import { showRowList } from './listPick';
 import { adoptLocalCopy, findLocalCopy } from './localSearch';
 import { buildIsCurrent, buildMarkerText, fingerprintSources, parseBuildMarker, type SourceFile } from './buildCache';
 import { nativeBackendLine } from './modelSpecs';
@@ -867,6 +868,17 @@ function totalFromHeaders(res: { headers: Record<string, unknown> }, expectedByt
 
 // ---------------- the setup command ----------------
 
+/**
+ * The "take it off the list" action for models the user added from the Hub.
+ *
+ * Only those entries are removable: a built-in entry is the extension's own catalogue. The weights are not
+ * touched — deleting those is a separate decision with its own warning (see the local-model picker).
+ */
+const REMOVE_FROM_LIST_BUTTON: vscode.QuickInputButton = {
+    iconPath: new vscode.ThemeIcon('close'),
+    tooltip: 'Remove from the model list…'
+};
+
 /** "AI: Set Up Local Model…" — pick a model, download it once, point the setting at it. */
 export async function setupBundledModel(context: vscode.ExtensionContext): Promise<void> {
     const facts = readHardwareFacts();
@@ -886,10 +898,13 @@ export async function setupBundledModel(context: vscode.ExtensionContext): Promi
     // models that suit their environment"*). What a model costs, what is free, and what the machine has are
     // three facts the user can weigh; only the model's own allocation failure is decisive, and llama.cpp
     // reports that itself.
-    const items: (vscode.QuickPickItem & { spec?: ModelSpec; action?: 'file' | 'url' | 'hub' })[] = [
+    const addedIds = new Set(customModelSpecs().map((s) => s.id));
+    // `let` for the same reason as the local-model picker: the ✕ button removes a row while the list is open.
+    let items: (vscode.QuickPickItem & { spec?: ModelSpec; action?: 'file' | 'url' | 'hub' })[] = [
         ...allModelSpecs().map((spec) => {
             const verdictOnSize = fit(spec);
             const onDisk = fs.existsSync(modelFileFor(context, spec));
+            const added = addedIds.has(spec.id);
             return {
                 label: `${onDisk ? '$(check)' : verdictOnSize.fits ? '$(cloud-download)' : '$(warning)'} ${spec.label}`,
                 description: spec.detail,
@@ -897,7 +912,9 @@ export async function setupBundledModel(context: vscode.ExtensionContext): Promi
                     onDisk ? 'already downloaded' : `${formatBytes(spec.bytes)} download`,
                     verdictOnSize.fits ? undefined : `may not fit — ${verdictOnSize.reason}`
                 ].filter(Boolean).join(' · '),
-                spec
+                spec,
+                // Only a model the user added can leave this list; the rest is the extension's catalogue.
+                buttons: added ? [REMOVE_FROM_LIST_BUTTON] : undefined
             };
         }),
         { label: '$(cloud) Add a model from Hugging Face…', detail: 'any .gguf on the Hub: pick the size that suits this machine', action: 'hub' },
@@ -905,10 +922,30 @@ export async function setupBundledModel(context: vscode.ExtensionContext): Promi
         { label: '$(link) Paste the address of a .gguf file…', action: 'url' }
     ];
 
-    const pick = await vscode.window.showQuickPick(items, {
+    const addedCount = addedIds.size;
+    const pick = await showRowList({
+        items,
         title: 'Local model for the AI assist',
         placeHolder: `Downloaded once into the extension's storage · ${facts.totalRamGb.toFixed(0)} GB RAM, ${facts.cpuCount} threads`,
-        ignoreFocusOut: true
+        prompt: addedCount
+            ? 'The ✕ button on a model you added removes it from this list — the downloaded file stays on disk.'
+            : undefined,
+        onItemButton: async (item, button, setItems) => {
+            if (button !== REMOVE_FROM_LIST_BUTTON || !item.spec) return;
+            const spec = item.spec;
+            const answer = await vscode.window.showWarningMessage(
+                `Remove ${spec.label} from the model list?\n\n`
+                + 'The downloaded weights are not deleted — they stay on disk until you remove them yourself.',
+                { modal: true },
+                'Remove from list',
+                'Cancel'
+            );
+            if (answer !== 'Remove from list') return;
+            if (!removeCustomModelSpec(spec.id)) return;
+            log(`Model list: removed ${spec.fileName} (the weights stay on disk)`);
+            items = items.filter((row) => row.spec?.id !== spec.id);
+            setItems(items);
+        }
     });
     if (!pick) return;
 

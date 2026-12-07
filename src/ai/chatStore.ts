@@ -4,14 +4,21 @@
  * simply reopening the view — threw the conversation away and the developer started again from nothing
  * (asked 2026-10-04: *"make the chat engine remember chats … so the user can continue where he left off"*).
  *
+ * WHERE THEY LIVE. In the project itself: `<root>/chats/<id>.json`, one file per conversation, so the
+ * history belongs to the project rather than to this installation of VS Code — it survives a reinstall, a
+ * second machine, and a window that was never reloaded, and it can be read or deleted with the project. The
+ * folder is added to the project's `.gitignore` when it is first written, because a conversation is working
+ * material, not source. An empty window has no project root to write into, so its chats stay in the
+ * extension's own file and are kept out of every project's list.
+ *
  * WHAT A CHAT IS BOUND TO. The workspace folder, not the machine: a conversation is about the project it
  * was had in, so the picker shows the chats of the folder you are in and nothing else. A chat with no
  * workspace (an empty window) is its own group, and `chatsFor` treats "no workspace" as an exact value
  * rather than a wildcard, so those never leak into a project's list.
  *
  * NOTHING HERE TOUCHES THE DISK OR VS CODE. These are the data decisions — what a title is, what survives
- * parsing, what gets pruned and in what order — so the suite pins them with strings and numbers. The view
- * does the reading and writing (`aiChatView.ts`), because that is the part that needs an editor.
+ * parsing, what a file is called and what text one holds — so the suite pins them with strings and numbers.
+ * The view does the reading and writing (`aiChatView.ts`), because that is the part that needs an editor.
  */
 
 /** One turn, exactly as the webview renders it. */
@@ -36,10 +43,21 @@ export interface ChatStoreFile {
     chats: StoredChat[];
 }
 
-/** The most conversations kept, newest first. Beyond this the oldest are dropped, not archived. */
-export const MAX_CHATS = 50;
+/**
+ * The folder, inside a project, that holds one JSON file per conversation.
+ *
+ * Visible and named plainly rather than hidden in `.vscode`: a chat is a file the developer may want to read,
+ * grep, copy to another machine, or delete in their file manager, and an extension that hides its own state
+ * in a dot directory makes all four awkward.
+ */
+export const CHAT_DIR = 'chats';
 
-/** The most turns kept in one conversation — about 200 exchanges is far more than anyone scrolls back. */
+/**
+ * The most turns kept in one conversation — about 200 exchanges is far more than anyone scrolls back.
+ *
+ * Sessions are **not** capped: the 50-chat store cap this file used to have dropped the oldest conversation
+ * machine-wide, which is the opposite of "continue where I left off", so it is gone.
+ */
 export const MAX_TURNS = 200;
 
 /** A title longer than this is cut; the picker is one line wide. */
@@ -73,7 +91,7 @@ export function parseStore(raw: string | undefined): ChatStoreFile {
         const chat = normaliseChat(entry);
         if (chat) kept.push(chat);
     }
-    return prune({ version: 1, chats: kept });
+    return storeOf(kept);
 }
 
 function normaliseChat(entry: unknown): StoredChat | undefined {
@@ -109,6 +127,50 @@ function normaliseChat(entry: unknown): StoredChat | undefined {
 }
 
 /**
+ * A chat id as the file it is stored under.
+ *
+ * Ids are generated (`chat-<clock>-<random>`), so this normally changes nothing. It is here because the id
+ * in a file is a *string from disk*: a hand-edited or copied file must not be able to name `../../main.rs`
+ * and have the writer honour it. Anything that is not a name character becomes a dash, leading dots go, and
+ * an id that empties out still gets a file name.
+ */
+export function chatFileName(id: string): string {
+    const safe = String(id ?? '')
+        .trim()
+        .replace(/[^A-Za-z0-9._-]+/g, '-')
+        .replace(/^[.-]+/, '');
+    return `${safe || 'chat'}.json`;
+}
+
+/** One conversation file → the chat in it. Junk is `undefined`, never an error. */
+export function parseChat(raw: string | undefined): StoredChat | undefined {
+    const text = String(raw ?? '').trim();
+    if (!text) return undefined;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return undefined;
+    }
+    return normaliseChat(parsed);
+}
+
+/**
+ * A conversation as the text of its file.
+ *
+ * Pretty-printed on purpose: one chat per file means a developer may open it, and a single line of JSON is
+ * not something anyone reads. The newline at the end keeps `git diff` from reporting "no newline at EOF".
+ */
+export function serialiseChat(chat: StoredChat): string {
+    return `${JSON.stringify(chat, null, 2)}\n`;
+}
+
+/** The chats as the in-memory store, newest first. */
+export function storeOf(chats: readonly StoredChat[]): ChatStoreFile {
+    return { version: 1, chats: [...chats].sort((a, b) => b.updatedAt - a.updatedAt) };
+}
+
+/**
  * What the picker calls a chat: the first question, first line, cut to fit.
  *
  * The question is the right title because it is the only part of a conversation that says what it was about,
@@ -130,11 +192,15 @@ export function newChat(id: string, workspace: string | undefined, now: number):
     return { id, title: 'New chat', workspace, updatedAt: now, turns: [] };
 }
 
-/** Adds or replaces a chat, newest first, with its title kept in step with its turns and the file bounded. */
+/**
+ * Adds or replaces a chat, newest first, with its title kept in step with its turns.
+ *
+ * Each conversation is its own file, so there is no list to keep bounded: nothing is ever dropped here.
+ */
 export function upsertChat(store: ChatStoreFile, chat: StoredChat): ChatStoreFile {
     const title = chat.title && chat.title !== 'New chat' ? chat.title : titleFor(chat.turns);
     const bounded: StoredChat = { ...chat, title, turns: chat.turns.slice(-MAX_TURNS) };
-    return prune({ version: 1, chats: [bounded, ...store.chats.filter((c) => c.id !== bounded.id)] });
+    return storeOf([bounded, ...store.chats.filter((c) => c.id !== bounded.id)]);
 }
 
 /**
@@ -151,13 +217,4 @@ export function chatsFor(store: ChatStoreFile, workspace: string | undefined): S
 
 export function removeChat(store: ChatStoreFile, id: string): ChatStoreFile {
     return { version: 1, chats: store.chats.filter((chat) => chat.id !== id) };
-}
-
-/** Keeps the newest `MAX_CHATS`, each with at most `MAX_TURNS`. */
-export function prune(store: ChatStoreFile): ChatStoreFile {
-    const newest = [...store.chats]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, MAX_CHATS)
-        .map((chat) => ({ ...chat, turns: chat.turns.slice(-MAX_TURNS) }));
-    return { version: 1, chats: newest };
 }

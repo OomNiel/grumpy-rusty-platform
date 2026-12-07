@@ -23,6 +23,10 @@ const {
     parseSseDelta,
     parseChatCompletionFull,
     parseTextToolCalls,
+    toolArgumentsComplete,
+    describeIncompleteToolCall,
+    describeIncompleteToolCallStop,
+    describeBadArguments,
     extractCode,
     looksLikeCode,
     estimateTokens,
@@ -49,7 +53,7 @@ test('junk settings fall back to the documented defaults', () => {
     equal(cfg.contextSize, 4096);
     equal(cfg.gpuLayers, 0);
     equal(cfg.timeoutSeconds, 60);
-    equal(cfg.maxTokens, 4096);
+    equal(cfg.maxTokens, 8192);
     equal(cfg.temperature, 0.2);
     equal(cfg.showDiff, true);
     equal(cfg.tools, true);
@@ -72,7 +76,7 @@ test('string numbers from the settings UI are read as numbers', () => {
 test('numeric settings are clamped at both ends', () => {
     const high = normalizeAssistantConfig({ threads: 100, contextSize: 999999, gpuLayers: 5000, timeoutSeconds: 1000, maxTokens: 99999, temperature: 5 });
     equal([high.threads, high.contextSize, high.gpuLayers, high.timeoutSeconds, high.maxTokens, high.temperature], [
-        32, 262144, 999, 600, 8192, 1,
+        32, 262144, 999, 600, 16384, 1,
     ]);
     const low = normalizeAssistantConfig({ threads: -5, contextSize: 1, gpuLayers: -1, timeoutSeconds: 1, maxTokens: 1, temperature: -1 });
     equal([low.threads, low.contextSize, low.gpuLayers, low.timeoutSeconds, low.maxTokens, low.temperature], [
@@ -324,6 +328,55 @@ test('describeEmptyAnswer explains an empty answer from the numbers behind it', 
 test('describeEmptyAnswer explains prose and an unclosed code block', () => {
     contains(describeEmptyAnswer('```rust\nfn x() {'), 'never closed');
     contains(describeEmptyAnswer('I updated the function.'), 'prose instead of code');
+});
+
+test('a tool call cut off by the answer budget is recognised, and a finished one is not', () => {
+    // The exact shape measured 2026-12-07 against the local llama-server with max_tokens=256: finish_reason
+    // "length", and the arguments stop inside the `content` literal of a write_file. Executing that writes half
+    // a module; it must be recognised instead.
+    const cut = '{"path":"src/weather.rs","content":"use embassy_time::Timer;\\nuse embedded_graphics::pr';
+    ok(toolArgumentsComplete('{"path":"src/main.rs","content":"fn main() {}\\n"}'), 'a finished call is complete');
+    ok(toolArgumentsComplete('{}'), 'so is a call with no arguments');
+    equal(toolArgumentsComplete(cut), false, 'a call stopped mid-string is not');
+    equal(toolArgumentsComplete(''), false, 'nothing at all is not');
+    equal(toolArgumentsComplete('[]'), false, 'and neither is a non-object');
+    equal(toolArgumentsComplete('{"path":}'), false, 'malformed JSON is not');
+
+    const told = describeIncompleteToolCall({ name: 'write_file', arguments: cut }, { maxTokens: 5120, budgetHit: true });
+    contains(told, 'Not run', 'the model is told the call did not run');
+    contains(told, '5120', 'with the budget it had');
+    contains(told, `${cut.length} characters`, 'and where it stopped');
+    contains(told, 'append: true', 'and a way to write the file in pieces');
+    contains(told, 'rustyPlatform.assistant.maxTokens', 'plus the setting that would fit it');
+
+    // The same call from a server that does not report finish_reason is still not run, but "write less" would be
+    // the wrong advice: nothing says the budget was the cause.
+    const unknown = describeIncompleteToolCall({ name: 'write_file', arguments: cut }, { maxTokens: 5120, budgetHit: false });
+    contains(unknown, 'Not run', 'the call is refused either way');
+    notContains(unknown, 'answer budget ran out', 'without claiming a budget that did not report itself');
+    contains(unknown, 'Call the tool again', 'and the advice is to write it again');
+
+    const stopped = describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: 5120, budgetHit: true });
+    contains(stopped, '"write_file"', 'the developer is told which call');
+    contains(stopped, 'nothing was written', 'that nothing happened on disk');
+    contains(stopped, '16384', 'and the largest budget the setting accepts');
+    contains(
+        describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: 5120, budgetHit: false }),
+        'never came back as complete JSON',
+        'a malformed call is described as malformed'
+    );
+});
+
+test('unreadable arguments are explained in a bounded message, not dumped', () => {
+    // It used to be the raw text: a cut-off write_file put thousands of characters of half-written Rust into the
+    // transcript, which is neither readable nor actionable.
+    const raw = '{"path":"src/weather.rs","content":"' + 'use embassy_time::Timer;\\n'.repeat(500);
+    const message = describeBadArguments(raw, 'Unterminated string in JSON at position 35');
+    contains(message, 'Unterminated string', 'the parser reason is quoted');
+    contains(message, `${raw.length} characters`, 'with the size that arrived');
+    contains(message, 'src/weather.rs', 'the head of the arguments');
+    contains(message, 'rustyPlatform.assistant.maxTokens', 'and the setting to raise');
+    ok(message.length < 600, `the message stays short (was ${message.length} characters)`);
 });
 
 test('describeModel says what the next request will use', () => {

@@ -383,7 +383,7 @@ Summary:
 - Fix the Build…: runs cargo check, fixes first error, rebuilds, keeps fix if closer, undoes otherwise.
 - Quick Fix menu on a squiggle: **Fix with the AI assist** (whole function) and **Fix this line with the AI assist** (one line, bracket-balanced, 200-token budget).
 - Learn House Rules: measures project idioms, keeps chosen ones into `rustyPlatform.assistant.conventions`.
-- Conversations per project; editor tab mode for second monitor.
+- Conversations per project, kept in the project's `chats/` folder (one JSON file each, git-ignored) and listed in the panel's selector; editor tab mode for second monitor.
 
 Settings under `rustyPlatform.assistant.*` — see §19.
 
@@ -437,10 +437,11 @@ Nothing leaves your machine. No API keys.
 | `llamaServerService` | "" | systemd unit name |
 | `llamaServerStartTarget` | unit | unit/process |
 | `timeoutSeconds` | 60 | Idle timeout |
-| `maxTokens` | 4096 | Max answer tokens |
+| `maxTokens` | 8192 | Max answer tokens (64–16384) |
 | `temperature` | 0.2 | Sampling temp |
 | `showDiff` | true | Review diff before apply |
 | `tools` | true | Tools on: file-system, terminal and build access for the model |
+| `internetTools` | false | Internet on: `web_search` and `fetch_web_page` for datasheets, pinouts and library docs |
 | `verifyAfterApply` | true | Offer cargo check after apply |
 | `conventions` | [] | House rules |
 | `ignoreHostCheck` | false | Run despite host check |

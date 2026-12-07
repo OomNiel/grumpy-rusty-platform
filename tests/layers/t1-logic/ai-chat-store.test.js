@@ -81,17 +81,46 @@ test('remove drops one chat and leaves the rest', () => {
     equal(store.removeChat(s, 'a').chats.map((c) => c.id), ['b']);
 });
 
-test('the file stays bounded in both directions', () => {
+test('sessions are never dropped: only a single conversation is bounded', () => {
+    // The old store capped the whole file at 50 chats, machine-wide — the oldest project's history went when a
+    // busy one kept going. Chats are one file per session now, so the list is unbounded and only a conversation
+    // that would never finish is trimmed.
     let s = store.emptyStore();
-    for (let i = 0; i < store.MAX_CHATS + 5; i += 1) {
+    for (let i = 0; i < 60; i += 1) {
         s = store.upsertChat(s, { ...store.newChat(`chat-${i}`, '/w', i), turns: [] });
     }
-    equal(s.chats.length, store.MAX_CHATS, 'no more chats than the cap');
-    equal(s.chats[0].id, `chat-${store.MAX_CHATS + 4}`, 'and the newest are the ones kept');
+    equal(s.chats.length, 60, 'sixty conversations are sixty files');
+    equal(s.chats[0].id, 'chat-59', 'newest first');
 
     const long = { ...store.newChat('long', '/w', 1), turns: [] };
     for (let i = 0; i < store.MAX_TURNS + 20; i += 1) long.turns.push(turn('user', `q${i}`));
     const trimmed = store.upsertChat(store.emptyStore(), long);
     equal(trimmed.chats[0].turns.length, store.MAX_TURNS);
     equal(trimmed.chats[0].turns[trimmed.chats[0].turns.length - 1].text, `q${store.MAX_TURNS + 19}`, 'the newest turns survive');
+});
+
+test('a conversation is one file in the project, and its name cannot escape that folder', () => {
+    equal(store.CHAT_DIR, 'chats', 'the folder is a plain, findable name in the project root');
+    equal(store.chatFileName('chat-mxdd9049-r705mq'), 'chat-mxdd9049-r705mq.json', 'a generated id is its name');
+    equal(store.chatFileName('../../main.rs'), 'main.rs.json', 'a path in an id is a name, not a path');
+    equal(store.chatFileName('a/b\\c'), 'a-b-c.json', 'separators become dashes');
+    equal(store.chatFileName('..'), 'chat.json', 'and an id that empties out still names a file');
+    equal(store.chatFileName(''), 'chat.json');
+});
+
+test('a chat file round-trips, and a file that is not one reads as no chat', () => {
+    // What is written is what `remember()` writes: the chat as the store holds it, titled from its first question.
+    const chat = store.upsertChat(store.emptyStore(), {
+        ...store.newChat('chat-1', '/w', 7),
+        turns: [turn('user', 'why the blink?'), turn('assistant', 'because…')],
+    }).chats[0];
+    const text = store.serialiseChat(chat);
+    ok(text.endsWith('\n'), 'the file ends with a newline');
+    ok(text.includes('\n  "id"'), 'and is indented, because a developer may open it');
+    equal(store.parseChat(text), chat, 'what was written is what is read');
+
+    equal(store.parseChat(undefined), undefined, 'nothing is no chat');
+    equal(store.parseChat(''), undefined);
+    equal(store.parseChat('{ not json'), undefined, 'a truncated write is one lost chat, not an error');
+    equal(store.parseChat('{"turns": []}'), undefined, 'a chat with no id cannot be named, so it is not a chat');
 });

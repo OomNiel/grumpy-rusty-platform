@@ -943,6 +943,11 @@ function viewEnumOf(views: readonly DesignerView[], start: string): string {
 /// A view is a layer of this one screen, not a second screen: every widget is in the markup, and the ones
 /// that are not on show are hidden. So a switch is a handful of flag writes -- no rebuild, no re-layout, and
 /// no second node budget. The design starts on "${start}", and show_view changes it.
+///
+/// Every variant is public API the app names from its own code, so none of them is dead: a view with no
+/// widgets yet has no generated switch that constructs it, and without this allow the compiler answers a new
+/// empty view with "variant is never constructed".
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
 ${variants}

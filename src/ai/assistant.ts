@@ -92,6 +92,13 @@ export interface AssistantConfig {
     showDiff: boolean;
     /** Whether the model may ask for tools — reading and writing files and running terminal commands. */
     tools: boolean;
+    /**
+     * Whether the model may reach the internet — `web_search` and `fetch_web_page`.
+     *
+     * Off by default and separate from `tools`: a file read stays on this machine, while a search query (and the
+     * address of a page fetched) leaves it. The chat panel's **Internet on** switch is this setting.
+     */
+    internetTools: boolean;
 }
 
 /** Raw settings as they come out of the manifest (every field possibly undefined/wrong-typed). */
@@ -111,6 +118,7 @@ export interface RawAssistantSettings {
     temperature?: unknown;
     showDiff?: unknown;
     tools?: unknown;
+    internetTools?: unknown;
 }
 
 /** LM Studio's default port — the most likely local server, and what the docs point at. */
@@ -200,7 +208,7 @@ export function normalizeAssistantConfig(raw: RawAssistantSettings): AssistantCo
         // nobody made, and the CPU build is the one that needs nothing beyond cmake and a C++ compiler.
         bundledBackend: sidecarBackend(raw.bundledBackend ?? 'cpu'),
         timeoutSeconds: num(raw.timeoutSeconds, 60, 5, 600),
-        maxTokens: num(raw.maxTokens, 4096, 64, 8192),
+        maxTokens: num(raw.maxTokens, 8192, 64, 16384),
         temperature: num(raw.temperature, 0.2, 0, 1),
         // Only an explicit `false` turns the diff off: a missing setting, or anything unreadable, keeps
         // the safe default (review before writing).
@@ -209,7 +217,11 @@ export function normalizeAssistantConfig(raw: RawAssistantSettings): AssistantCo
         // "what does this file say" are the questions the tools exist for, and a model without them answers
         // "I don't have access to a build environment". The panel's own switch beside the assistant's is how a
         // developer turns them off for a machine they do not want a model touching.
-        tools: raw.tools !== false
+        tools: raw.tools !== false,
+        // Off unless it is explicitly switched on. The local tools are a capability over files this machine
+        // already holds; a web search sends the model's query to a search engine and the page address to that
+        // site, so it is opt-in and shown as its own **Internet on** switch.
+        internetTools: raw.internetTools === true
     };
 }
 
@@ -1255,7 +1267,7 @@ export function describeEmptyAnswer(answer: string, diag: EmptyAnswerDiagnostics
             const spentAll = diag.finishReason === 'length';
             return `This model thinks before it answers: it wrote ${thinking} characters of reasoning${tokens} `
                 + `${spentAll ? 'and then ran out of budget before writing any code' : 'but no code'}. `
-                + `Raise "rustyPlatform.assistant.maxTokens" (4096 is enough for a thinking model), `
+                + `Raise "rustyPlatform.assistant.maxTokens" (it goes up to 16384), `
                 + `or choose a coder model that answers directly.${spentAll ? squeeze : ''}`;
         }
         if (diag.finishReason === 'length') {
@@ -1271,6 +1283,90 @@ export function describeEmptyAnswer(answer: string, diag: EmptyAnswerDiagnostics
     }
     const firstLine = (text.trim().split(/\r?\n/)[0] ?? '').slice(0, 140);
     return `The model answered with prose instead of code: "${firstLine}"`;
+}
+
+/**
+ * Whether a tool call's arguments are a complete JSON object.
+ *
+ * A stream stopped by the token budget ends wherever the model's output ended — inside a string literal,
+ * usually — so `JSON.parse` fails on the **last** call the model was writing. `finish_reason: "length"` says
+ * why; this says which call it happened to, because a call the model finished before the budget ran out is
+ * complete and still runs (measured 2026-12-07 on a real ESP32 project: `write_file` for a whole
+ * `weather.rs` stopped mid-`use` at 5 120 tokens, and the extension tried to execute the half-written call).
+ */
+export function toolArgumentsComplete(text: string): boolean {
+    try {
+        const value: unknown = JSON.parse(String(text ?? ''));
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    } catch {
+        return false;
+    }
+}
+
+/** Roughly how many tokens the characters a call managed to send would be. */
+function tokensFor(characters: number): number {
+    return Math.ceil(characters / 4);
+}
+
+/**
+ * What the model is told about a call whose arguments never arrived whole — the one retry it gets.
+ *
+ * `budgetHit` is `finish_reason: "length"`, i.e. the answer budget stopped the call. Without it the call simply
+ * came back as broken JSON, and the advice is to write it again rather than to write less. "Write less" is the
+ * only advice that can work without a setting change when the budget was the cause: the retry runs with the same
+ * budget, so resending the same call can only be cut off in the same place.
+ */
+export function describeIncompleteToolCall(
+    call: { name: string; arguments: string },
+    opts: { maxTokens: number; budgetHit: boolean }
+): string {
+    const received = tokensFor(call.arguments.length);
+    const why = opts.budgetHit
+        ? `The request allowed ${opts.maxTokens} tokens, so the answer budget ran out while the call was being `
+            + 'written.'
+        : 'The JSON it sent stops part-way through.';
+    const what = opts.budgetHit
+        ? 'Do not resend the same call unchanged — it would be cut at the same place. Write less in one call: '
+            + 'call `write_file` with the first part of the file, then call it again with `append: true` for the '
+            + 'rest, or write a smaller version of it. If it cannot be shortened, tell the developer to raise '
+            + '"rustyPlatform.assistant.maxTokens" (its largest value is 16384).'
+        : 'Call the tool again with the whole argument, written as one complete JSON object.';
+    return `Not run: the arguments for "${call.name}" are incomplete — ${call.arguments.length} characters `
+        + `(~${received} tokens) arrived and the JSON never closes. ${why} ${what}`;
+}
+
+/** The sentence the developer gets when the retry was cut short too: what did not happen, and what to change. */
+export function describeIncompleteToolCallStop(
+    calls: { name: string; arguments: string }[],
+    opts: { maxTokens: number; budgetHit: boolean }
+): string {
+    const names = calls.map((call) => `"${call.name}"`).join(', ');
+    const longest = calls.reduce((max, call) => Math.max(max, call.arguments.length), 0);
+    const arrival = `only ${longest} characters (~${tokensFor(longest)} tokens) arrived before it stopped`;
+    if (!opts.budgetHit) {
+        return `The model's ${names} call never came back as complete JSON (${arrival}), so it was not run and `
+            + 'nothing was written. Ask again, or use a model that emits native tool calls.';
+    }
+    return `The model's ${names} call was larger than its ${opts.maxTokens}-token answer budget: ${arrival} `
+        + 'mid-JSON, so the call was not run and nothing was written. Raise '
+        + '"rustyPlatform.assistant.maxTokens" (the largest it accepts is 16384), or ask for a smaller file.';}
+
+/**
+ * The bounded error an unreadable tool call produces.
+ *
+ * It used to be the raw arguments, and a cut-off `write_file` for a whole module put thousands of characters
+ * of half-written Rust into the transcript — an error no one can read and nothing can be done with. The
+ * reason, the size and both ends of the text say what happened; the middle of a file adds nothing.
+ */
+export function describeBadArguments(text: string, reason: string): string {
+    const body = String(text ?? '');
+    const flat = (value: string): string => value.replace(/\s+/g, ' ').trim();
+    const head = flat(body.slice(0, 120));
+    const tail = body.length > 240 ? flat(body.slice(-80)) : '';
+    const excerpt = tail ? `"${head} … ${tail}"` : `"${head}"`;
+    return `The tool arguments were not valid JSON (${reason}). ${body.length} characters arrived: ${excerpt}. `
+        + 'If this was a large file write, the answer budget probably ran out — write less in one call, or '
+        + 'raise "rustyPlatform.assistant.maxTokens".';
 }
 
 /**

@@ -187,3 +187,22 @@ test('the driver is asked about a card, and an APU carve-out is not a card', () 
     equal(sys.isDedicatedAmdVram(8), true);
     equal(sys.isDedicatedAmdVram(24), true);
 });
+
+test("a model key names a folder inside LM Studio's library, or nothing at all", () => {
+    // The picker's trash button deletes `<models>/<key>/`, and the key is text a CLI handed us. The guard is
+    // the difference between "delete this model" and "delete whatever a strange answer names".
+    const models = compiled('ai/localModels');
+    const path = require('path');
+    const root = path.join(path.sep, 'home', 'dev', '.lmstudio', 'models');
+    equal(models.lmStudioModelFolder(root, 'google/gemma-4-e4b'), path.join(root, 'google', 'gemma-4-e4b'));
+    equal(
+        models.lmStudioModelFolder(root, 'text-embedding-nomic-embed-text-v1.5'),
+        path.join(root, 'text-embedding-nomic-embed-text-v1.5'),
+        'a bare key is one folder too'
+    );
+    equal(models.lmStudioModelFolder(root, '../../etc'), undefined, 'a key that climbs out is refused');
+    equal(models.lmStudioModelFolder(root, '/etc/passwd'), undefined, 'and so is an absolute one');
+    equal(models.lmStudioModelFolder(root, '..\\..\\etc'), undefined, 'a Windows-style climb is refused too');
+    equal(models.lmStudioModelFolder(root, ''), undefined, 'nothing is not a model');
+    equal(models.lmStudioModelFolder(root, '.'), undefined, 'and neither is the root itself');
+});

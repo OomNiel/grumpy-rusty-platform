@@ -12,12 +12,12 @@
  * "which model is loaded" is how a panel ends up disagreeing with the commands.
  *
  * STREAMING IS THE POINT. A 3B model on a CPU needs 5-15 seconds for a short answer; the developer watches
- * characters arrive (posted per delta) instead of a frozen spinner. The transcript is in memory only: it is
- * a conversation about the code in front of you, not a document.
+ * characters arrive (posted per delta) instead of a frozen spinner. The transcript is on this machine as
+ * well as in memory: each conversation is one file in the project's `chats/` folder, so it can be continued
+ * in a later window (see `chatStore.ts` and `chatFiles.ts`).
  */
 
 import * as vscode from 'vscode';
-import * as fs from 'fs';
 import * as path from 'path';
 import {
     assistantEnabled,
@@ -61,20 +61,32 @@ import {
     chatsFor,
     emptyStore,
     newChat,
-    parseStore,
     removeChat,
     upsertChat,
     type ChatStoreFile,
     type StoredChat
 } from '../ai/chatStore';
+import {
+    deleteChatFile,
+    migrateProjectChats,
+    readGlobalChats,
+    readProjectChats,
+    writeChatFile,
+    writeGlobalChats
+} from '../ai/chatFiles';
 
 /**
- * The chats on disk, the one being continued, and where the file lives — the "continue where I left off"
+ * The chats on disk, the one being continued, and where the files live — the "continue where I left off"
  * state (asked 2026-10-04). The data decisions are `chatStore.ts`; only the reading and writing are here.
+ *
+ * `loadedRoot` is the project `store` was read for: a conversation belongs to the folder, and a window whose
+ * folder changes (or a panel restored in another one) must read that folder's chats rather than answer from
+ * the previous folder's list. `globalFile` is only used by an empty window, which has no root to write into.
  */
 let store: ChatStoreFile = emptyStore();
 let active: StoredChat | undefined;
-let storeFile: string | undefined;
+let loadedRoot: string | undefined;
+let globalFile: string | undefined;
 /**
  * The webviews showing this chat: the side-bar **view**, and any number of editor-**panel** tabs.
  *
@@ -570,22 +582,60 @@ function disableRustAssist(): void {
     rustAssistDisposable = undefined;
 }
 
-/** Reads the chat file once, at registration. A missing or unreadable file is "no chats yet", not an error. */
+/**
+ * Reads the chats for the folder in this window. A missing or unreadable file is "no chats yet", not an error.
+ *
+ * The project keeps them: `<root>/chats/<id>.json`, one file per conversation (see `chatFiles.ts`). An empty
+ * window has no project to write into, so it keeps the extension's own file — the same place chats lived
+ * before they moved into the project.
+ */
 function loadChats(context: vscode.ExtensionContext): void {
-    storeFile = path.join(context.globalStorageUri.fsPath, 'ai-chats.json');
+    globalFile = path.join(context.globalStorageUri.fsPath, 'ai-chats.json');
+    loadFor(workspaceId());
+}
+
+/** Reads the chats of one folder, carrying this project's share of the old global file over the first time. */
+function loadFor(root: string | undefined): void {
+    loadedRoot = root;
+    // A conversation from the previous folder is not a conversation in this one.
+    if (active && (active.workspace ?? undefined) !== (root ?? undefined)) active = undefined;
+    if (!root || !globalFile) {
+        store = globalFile ? readGlobalChats(globalFile) : emptyStore();
+        return;
+    }
     try {
-        store = parseStore(fs.readFileSync(storeFile, 'utf8'));
-    } catch {
-        store = emptyStore();
+        if (migrateProjectChats(root, readGlobalChats(globalFile)) > 0) {
+            log(`assistant: carried earlier chats from the global file into ${root}`);
+        }
+    } catch (error) {
+        // A read-only project still gets its own chats read below; it just cannot receive the old ones.
+        logError(error);
+    }
+    store = readProjectChats(root);
+}
+
+/**
+ * Writes one chat after a turn. A failed write must not break the conversation that caused it.
+ *
+ * A chat with no turns is not written: opening the panel and not asking anything would otherwise leave an
+ * empty "New chat" file behind on every visit. It stays in the in-memory list (so the picker shows it) and
+ * reaches the disk with its first question.
+ */
+function persistChat(chat: StoredChat): void {
+    if (!chat.turns.length) return;
+    try {
+        if (loadedRoot) writeChatFile(loadedRoot, chat);
+        else if (globalFile) writeGlobalChats(globalFile, store);
+    } catch (error) {
+        logError(error);
     }
 }
 
-/** Writes the chat file after a turn. A failed write must not break the conversation that caused it. */
-function saveChats(): void {
-    if (!storeFile) return;
+/** Deletes one conversation's file, or drops it from the empty window's global file. */
+function forgetChat(id: string): void {
     try {
-        fs.mkdirSync(path.dirname(storeFile), { recursive: true });
-        fs.writeFileSync(storeFile, JSON.stringify(store), 'utf8');
+        if (loadedRoot) deleteChatFile(loadedRoot, id);
+        else if (globalFile) writeGlobalChats(globalFile, store);
     } catch (error) {
         logError(error);
     }
@@ -603,6 +653,8 @@ function freshChat(): StoredChat {
 /** The chat to continue: the newest for this workspace, or a new empty one. */
 function ensureActive(): StoredChat {
     const workspace = workspaceId();
+    // The window's folder is what decides which chats are listed; when it changed, the files are re-read.
+    if (workspace !== loadedRoot) loadFor(workspace);
     if (active && active.workspace === workspace) return active;
     const existing = chatsFor(store, workspace)[0];
     if (existing) {
@@ -610,8 +662,8 @@ function ensureActive(): StoredChat {
         return active;
     }
     active = freshChat();
+    // In the picker at once, on disk with its first question (`persistChat` skips a chat with no turns).
     store = upsertChat(store, active);
-    saveChats();
     return active;
 }
 
@@ -620,7 +672,11 @@ function remember(): void {
     if (!active) return;
     active.updatedAt = Date.now();
     store = upsertChat(store, active);
-    saveChats();
+    // Write the entry the store made, not the object that was handed to it: that is the one carrying the title
+    // the picker shows, so the file says what the dropdown says.
+    const stored = store.chats.find((chat) => chat.id === active?.id) ?? active;
+    active.title = stored.title;
+    persistChat(stored);
 }
 
 /**
@@ -652,6 +708,7 @@ function codeLabels(role: string, text: string, language: AssistLanguage = 'rust
 
 /** The chat picker's contents, for the workspace being worked in. */
 function postChats(): void {
+    if (workspaceId() !== loadedRoot) loadFor(workspaceId());
     post({
         type: 'chats',
         chats: chatsFor(store, workspaceId()).map((chat) => ({
@@ -799,10 +856,10 @@ async function contextBlock(consoleOnly = false): Promise<string> {
 }
 
 /** The system message for a free-form question. */
-function chatSystem(context: string, tools: boolean): ChatMessage {
+function chatSystem(context: string, tools: boolean, internet: boolean): ChatMessage {
     // The tool paragraph comes before the project facts: it says what the model may *do*, and the facts say what
     // it may *assume*. Without it a model refuses a build it could have run (see `chatToolGuidance`).
-    const guidance = tools ? `\n\n${chatToolGuidance()}` : '';
+    const guidance = tools ? `\n\n${chatToolGuidance(internet)}` : '';
     return {
         role: 'system',
         content: `${chatSystemPrompt(assistLanguage)}${guidance}\n\n${context}`
@@ -833,7 +890,7 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
     try {
         const context = await contextBlock(consoleOnly);
         const messages: ChatMessage[] = [
-            chatSystem(context, cfg.tools),
+            chatSystem(context, cfg.tools, cfg.internetTools),
             ...chat.turns.map((t) => ({ role: t.role, content: t.text }))
         ];
         post({ type: 'busy', busy: true, message: 'thinking…' });
@@ -934,6 +991,7 @@ async function pushState(fresh = false): Promise<void> {
                 model: cfg.model,
                 showDiff: cfg.showDiff,
                 aiTools: cfg.tools,
+                aiInternet: cfg.internetTools,
                 assistantOn: cfg.enabled,
                 stopAtStartup: cfg.stopServersAtStartup,
                 contextSize: cfg.contextSize,
@@ -964,6 +1022,10 @@ interface SettingsSnapshot {
      * Let the model read and write files and run terminal commands inside the open workspace.
      */
     aiTools: boolean;
+    /**
+     * Let the model search the web and read public pages (datasheets, pinouts, module documentation).
+     */
+    aiInternet: boolean;
     /**
      * The model's own two numbers (asked 2026-10-13). Editable in the form because they are not trivia: the
      * prompt is measured against `contextSize` and the answer against `maxTokens`, so between them they decide
@@ -1128,9 +1190,15 @@ function html(webview: vscode.Webview): string {
        the input width rule above put the radio alone on its own line and left the text at the far left). */
     #assistMode label { display: flex; flex-direction: column; align-items: center; gap: 2px; margin: 0; text-align: center; }
     #assistMode input { width: auto; }
+    /* The switches can be three now (assistant, tools, internet); wrap rather than squeeze them in a narrow bar. */
+    #assistSwitch { flex-wrap: wrap; }
     .codeActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .codeActions button.applyCode { font-size: .9em; padding: 3px 8px; }
     details { border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 6px; }
+    /* Open, the settings block is taller than a short panel. Without this it overflowed the body (which is
+       exactly 100vh) and its last row — Save, Choose a local model…, Unload, Status… — ended up below the
+       viewport with no way to scroll to it. It now shrinks and scrolls inside itself instead. */
+    #settingsBlock { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
     summary { cursor: pointer; opacity: .9; }
     label { display: block; margin: 6px 0 2px; font-size: .9em; opacity: .9; }
 </style>
@@ -1146,6 +1214,9 @@ function html(webview: vscode.Webview): string {
         </label>
         <label title="Let the model read and write files inside the open workspace, run commands there, and build the project. Off means it answers from the context alone and cannot look anything up.">
             <input id="toolsOn" type="checkbox" style="width:auto"> <span>Tools on</span>
+        </label>
+        <label title="Let the model search the web and read public pages for datasheets, pinouts, display specifications and module documentation. Off by default: with it on, the searches the model writes leave this machine (the model itself still runs locally).">
+            <input id="internetOn" type="checkbox" style="width:auto"> <span>Internet on</span>
         </label>
     </div>
     <div class="row" id="assistMode">
@@ -1171,7 +1242,7 @@ function html(webview: vscode.Webview): string {
         <button id="implement" class="secondary" title="Insert a ✎ AI block at the caret">Implement in Function…</button>
         <button id="repair" class="secondary" title="Run cargo check and fix what it can">Fix the Build…</button>
     </div>
-    <details>
+    <details id="settingsBlock">
         <summary>Model &amp; settings</summary>
         <label>Backend</label>
         <select id="backend">
@@ -1188,7 +1259,7 @@ function html(webview: vscode.Webview): string {
         <label title="The context window the bundled runtime is started with, in tokens. 0 lets the extension size it to hold the answer budget plus 2048.">Context window (tokens)</label>
         <input id="contextSize" type="number" min="0" max="262144" step="512" title="The window, in tokens. 0 = size it to fit the answer budget.">
         <label title="The longest answer the model may write. Raising it for a thinking model leaves less room for the prompt inside the same window, so the two numbers belong together.">Longest answer (tokens)</label>
-        <input id="maxTokens" type="number" min="64" max="8192" step="64" title="The answer budget, in tokens.">
+        <input id="maxTokens" type="number" min="64" max="16384" step="64" title="The answer budget, in tokens.">
         <div class="row" style="margin-top:8px">
             <button id="save">Save</button>
             <button id="choose" class="secondary">Choose a local model…</button>
@@ -1316,6 +1387,20 @@ function html(webview: vscode.Webview): string {
         else el.value = value === undefined || value === null ? '' : String(value);
     }
 
+    // The model receives the whole tool result; the transcript shows what the tool did. A fetched web page is
+    // thousands of characters and would bury the conversation it exists to help.
+    function summariseToolResult(result) {
+        const output = String(result.output || '');
+        const error = result.ok ? '' : 'error ';
+        if (result.name !== 'web_search' && result.name !== 'fetch_web_page') return error + output;
+        // The escape is DOUBLE on purpose: this whole script is a template literal, so a single backslash
+        // becomes a real newline inside the string literal — a syntax error that stops the panel dead (found
+        // 2026-12-07 by loading the emitted HTML in Chromium: "Invalid or unexpected token", every button inert).
+        const head = output.split('\\n').filter((line) => line.trim()).slice(0, 2).join(' · ');
+        const short = head.length > 240 ? head.slice(0, 240) + '…' : head;
+        return error + short + (output.length > short.length ? '  (' + output.length + ' characters in all)' : '');
+    }
+
     // What the fields were last *told* the truth is. Save sends only the fields that differ from this, which
     // is what stops a form that has not caught up from writing a stale address over a fresh pin: on
     // 2026-10-04 the view still held LM Studio's 1234 after "use the llama-server on 8080", the user pressed
@@ -1333,6 +1418,7 @@ function html(webview: vscode.Webview): string {
             // The tools switch, beside the assistant's own: it is shown as the setting's own position, and it is
             // what decides whether the request carries tool schemas at all (see ask()).
             setting('toolsOn', s.aiTools);
+            setting('internetOn', s.aiInternet);
             // The switch: the checkbox shows the *setting*, and the label spells out what the position means,
             // because "off" here stops servers rather than merely pausing requests.
             setting('assistOn', s.assistantOn);
@@ -1381,7 +1467,7 @@ function html(webview: vscode.Webview): string {
             const result = msg.result;
             const text = call
                 ? '-> tool ' + call.name + '(' + JSON.stringify(call.arguments).slice(0, 140) + (JSON.stringify(call.arguments).length > 140 ? '...' : '') + ')'
-                : '<- ' + result.name + ': ' + (result.ok ? '' : 'error ') + result.output;
+                : '<- ' + result.name + ': ' + summariseToolResult(result);
             addTurn('tool', text, false);
         } else if (msg.type === 'token') {
             addTurn('assistant', msg.text, true);
@@ -1421,7 +1507,7 @@ function html(webview: vscode.Webview): string {
     // Opens the settings section and puts the caret in it. The block is a details element that starts closed, so
     // without this the panel can be revealed and still show nothing that answers "where are the settings?".
     function openSettingsBlock() {
-        const block = document.querySelector('details');
+        const block = document.getElementById('settingsBlock');
         if (block) {
             block.open = true;
             if (block.scrollIntoView) block.scrollIntoView({ block: 'start' });
@@ -1467,6 +1553,11 @@ function html(webview: vscode.Webview): string {
     // snapshot is the state, so a refused write snaps the box back on the next refresh rather than lying.
     document.getElementById('toolsOn').addEventListener('change', (event) => {
         vscode.postMessage({ type: 'save', settings: { tools: event.target.checked } });
+    });
+    // Internet access is its own switch, saved the same way: the host's snapshot is the state, so a refused
+    // write snaps the box back rather than leaving it claiming a capability the model does not have.
+    document.getElementById('internetOn').addEventListener('change', (event) => {
+        vscode.postMessage({ type: 'save', settings: { internetTools: event.target.checked } });
     });
     document.getElementById('openEditorTab').addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'rustyPlatform.assistant.openEditor' }));
     document.querySelectorAll('input[name="assistMode"]').forEach((el) => {
@@ -1527,6 +1618,12 @@ export class AiChatViewProvider implements vscode.WebviewViewProvider {
         /** "Console only": the question is answered from the Debug Console and nothing else. */
         consoleOnly?: boolean;
     }): Promise<void> {
+        // Every message a panel sends is named in the log. Reported 2026-12-07: *"None of the buttons … is
+        // active"* — and nothing in the log could say whether the click had reached the extension at all, which
+        // is the first question such a report asks. Token and tool traffic is left out: it is per-token noise.
+        if (message.type && message.type !== 'token' && message.type !== 'tool' && message.type !== 'busy') {
+            log(`assistant: panel → ${message.type}${message.command ? ` (${message.command})` : ''}`);
+        }
         switch (message.type) {
             case 'ready': {
                 // The chat is restored before anything else is drawn, so reopening the view shows the
@@ -1553,7 +1650,6 @@ export class AiChatViewProvider implements vscode.WebviewViewProvider {
             case 'newChat': {
                 active = freshChat();
                 store = upsertChat(store, active);
-                saveChats();
                 post({ type: 'history', turns: [] });
                 postChats();
                 return;
@@ -1567,9 +1663,11 @@ export class AiChatViewProvider implements vscode.WebviewViewProvider {
                 return;
             }
             case 'deleteChat': {
-                if (active) store = removeChat(store, active.id);
+                if (active) {
+                    store = removeChat(store, active.id);
+                    forgetChat(active.id);
+                }
                 active = undefined;
-                saveChats();
                 const chat = ensureActive();
                 post({ type: 'history', turns: turnsForView(chat.turns) });
                 postChats();

@@ -55,11 +55,14 @@ Three ways, and none of them need you to have installed anything first:
 
 - **A server you already run:** start LM Studio / Ollama / `llama-server` yourself. If it serves more than
   one model, put the model id in **Model id** — some servers (Ollama) refuse an unnamed request.
-- **The extension's own runtime:** run **Rusty AI: Choose a Local Model…**. It downloads the weights
-  (~4.4 GB, verified against the published SHA-256) into the extension's storage and builds the sidecar the
-  first time — that first build compiles llama.cpp and needs `cargo`, `cmake`, a C++ compiler and
-  `libclang`. Pick **CPU** unless you installed a GPU SDK; the GPU builds need Vulkan SDK / CUDA toolkit /
-  Xcode at build time.
+- **The extension's own runtime:** run **Rusty AI: Choose a Local Model…** and pick **Select a model…**. It
+  downloads the weights (~4.4 GB, verified against the published SHA-256) into the extension's storage and
+  builds the sidecar the first time — that first build compiles llama.cpp and needs `cargo`, `cmake`, a C++
+  compiler and `libclang`. Pick **CPU** unless you installed a GPU SDK; the GPU builds need Vulkan SDK /
+  CUDA toolkit / Xcode at build time.
+  The list looks after itself: the **trash** button on a model deletes its weights from this machine (a
+  confirmation names the folder first), and the **✕** button on a model you added from the Hub takes it off
+  the list while leaving the downloaded file on disk.
 
 Not sure it worked? Run **Rusty AI: Status and Hardware Check**. It prints what is configured, what the
 server offers, and what the model would run on. The same dialog explains it if this machine is too small for
@@ -111,6 +114,16 @@ defmt stream that would otherwise be drowned out by everything beside it.
 **Abort** stops the answer that is being written. It is enabled only while something is running; the partial
 answer is not kept, because half a function is what your next question would be answered against.
 
+**The conversation is kept in the project.** Each chat is one file, `chats/<id>.json` in the project root, and
+the selector above the transcript lists this project's chats from newest to oldest — pick one to continue it,
+**New** to start another, **Delete** to remove the one on show (its file goes with it). Nothing is thrown away
+for being old: there is no cap on how many conversations a project keeps, so "continue where I left off" works
+months later, on another machine, or after reinstalling VS Code. Because the file is working material, `chats/`
+is added to the project's `.gitignore` the first time a conversation is written; a chat with no turns is never
+written at all. Conversations had with **no folder open** stay in the extension's own storage — there is no
+project to put them in. Chats recorded before this move (in the extension's storage) are copied into the
+project the first time its panel is opened.
+
 **Tools** lets the model look instead of guess. It is **on by default**, with a **Tools on** checkbox beside the
 assistant's own switch; switched off there, the model answers from the prompt's context alone and cannot look
 anything up or build. When it is on, the model may ask to read or write a file inside the open workspace, list a
@@ -120,6 +133,14 @@ KB and a result at 50 KB, and one turn may take at most 10 tool steps. The setti
 `rustyPlatform.assistant.tools`; it is a capability, so switch it off on a machine where you do not want a model
 to change files or run commands.
 
+**A file too big for one answer is written in pieces.** `write_file` has to fit the model's answer budget
+(`rustyPlatform.assistant.maxTokens`), and asking for a whole new module in one call is the ordinary way to run
+out of it. The model is told to write the first part, then call `write_file` again with `append: true` for the
+rest. If a call is still cut off mid-JSON, it is **not run** — nothing half-written reaches the disk — the model
+is told what happened and gets one retry that must be smaller, and then the turn ends with a sentence naming
+your budget and the size that arrived. Raise `rustyPlatform.assistant.maxTokens` (the setting stops at 16384) or
+ask for a smaller file when you see it.
+
 **"Build the project for release" is a tool call, not a refusal.** `build_project` runs the same `cargo build`
 the palette runs — `--release` when asked, `cargo check` when the model asks for the faster pass — inside the
 extension, with the ESP toolchain environment for an ESP project, and hands the compiler's own
@@ -128,6 +149,18 @@ release and check for errors" writes both, and a check would hand back success w
 is told, in the system message, that the tools exist and that it should use them rather than answer "I don't have
 access to a build environment"; it is also told not to report a result it did not receive. If it still refuses to
 look at the files or to build, check that **Tools on** is ticked.
+
+**Internet on** is a second switch, beside **Tools on**, and it is **off by default**. With it on the model gets
+`web_search` — a keyless search for the board's pinout or datasheet, an LCD controller's specifications
+(ST7789, GC9A01, ST7262…), a module's wiring, a library's current API, or any technical question whose answer
+may be newer than the model — and `fetch_web_page`, which reads the page it picks and returns the title and
+readable text. That is for facts a local model should not guess, and the model is told to name the URL it used
+and to prefer the vendor's own documentation over a forum. The switch is separate because a search query leaves
+this machine: the model still runs locally, but the words you are researching and the addresses fetched do not.
+Only public `http(s)` addresses are fetched — `localhost`, private, link-local and CGNAT addresses are refused,
+including hostnames that resolve to one — redirects are re-checked at every hop, and a page's text is marked as
+**untrusted data**, never as instructions. A PDF or a JavaScript-only page is converted to text through the
+Jina Reader service. The setting is `rustyPlatform.assistant.internetTools`.
 
 **A server without native tool calling still works.** `llama-server` only offers the model real tool calling when
 it was started with `--jinja`; without it the schemas go to the model as ordinary text and the model answers with
@@ -304,8 +337,9 @@ by default, a child process elsewhere), plus `gpuVramGb` for a card the extensio
 | `model` | *(empty)* | Model id to ask for; empty lets the server pick |
 | `showDiff` | `true` | Review the proposal before it is written |
 | `tools` | `true` | **Tools on**, beside the assistant switch: let the model read and write files in the workspace, run commands, and build the project |
+| `internetTools` | `false` | **Internet on**, beside **Tools on**: let the model search the web and read public pages for datasheets, pinouts, display specifications and module documentation |
 | `verifyAfterApply` | `true` | Offer a `cargo check` after a proposal is applied |
-| `maxTokens` | `4096` | The longest answer the local model may write (the one-line fix is capped at 200 regardless) |
+| `maxTokens` | `8192` | The longest answer the local model may write, 64–16384 (the one-line fix is capped at 200 regardless). A tool call has to fit it too: a larger file is written with `append` |
 | `temperature` | `0.2` | Sampling temperature — low is right for code |
 | `timeoutSeconds` | `60` | How long the model may go **without producing anything** before the request is treated as dead |
 | `conventions` | `[]` | The house rules you accepted |

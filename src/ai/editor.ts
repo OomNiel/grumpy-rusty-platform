@@ -122,7 +122,8 @@ export function assistantConfig(): AssistantConfig {
         maxTokens: cfg.get('maxTokens'),
         temperature: cfg.get('temperature'),
         showDiff: cfg.get('showDiff'),
-        tools: cfg.get('tools')
+        tools: cfg.get('tools'),
+        internetTools: cfg.get('internetTools')
     });
 }
 
@@ -904,7 +905,7 @@ export async function applyChatCode(
 /**
  * The answer budget of a line fix, and why it is enforced rather than asked for.
  *
- * `maxTokens` defaults to 4096 and `temperature` to 0.2, and both were being sent to the line fix as they were
+ * `maxTokens` defaults to 8192 and `temperature` to 0.2, and both were being sent to the line fix as they were
  * — so a model that felt like answering with the whole function had four thousand tokens and a bit of sampling
  * noise to do it with (2026-10-31, from "why will the model not just replace a single line"). 200 tokens is
  * fifteen lines at most: a hundred-line `main` cannot come back, and greedy decoding cannot wander into one.
@@ -1331,7 +1332,15 @@ export async function statusLines(): Promise<string[]> {
 
 /** `AI: Status and Hardware Check` — the same lines, in a dialog. */
 export async function showStatus(): Promise<void> {
-    const lines = await statusLines();
+    // Announced, because it asks the server and the machine: a click that looks dead for a few seconds reads
+    // as a broken button (reported 2026-12-07, together with the model picker).
+    const lines = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Checking the AI assist…', cancellable: false },
+        (progress) => {
+            progress.report({ message: 'asking the server and reading this machine…' });
+            return statusLines();
+        }
+    );
     await vscode.window.showInformationMessage('Rusty AI status', { modal: true, detail: lines.join('\n') }, 'OK');
 }
 
