@@ -23,6 +23,9 @@ mod ui_handlers;
 // Where the time comes from when no PC is listening on the cable.
 mod net;
 
+// The battery ADC input, when the design's status bar selects one.
+mod battery;
+
 /// The batching buffer mipidsi's interface borrows, for the same reason: the interface is part of the
 /// State, so the buffer has to outlive setup().
 static BUFFER_CELL: static_cell::StaticCell<[u8; 512]> = static_cell::StaticCell::new();
@@ -49,6 +52,12 @@ pub struct State {
     /// The backlight’s PWM channel. Nothing reads it: it is kept so the channel -- and the timer it borrows -- outlive `setup()`, which is what holds the panel lit. Its duty comes from BACKLIGHT_BRIGHTNESS, so the Designer’s Brightness slider reaches the glass.
     #[allow(dead_code)]
     backlight: Backlight,
+
+    /// The ADC the status bar’s battery gauge reads, when the design selected a battery pin.
+    battery_adc: Option<battery::BatteryAdc>,
+
+    /// The selected battery pin, or None when the design has no battery input.
+    battery_pin: battery::BatteryPin,
 
     /// The design. On a panel with no touchscreen this loop is the only thing that asks it whether anything changed.
     screen: &'static mut ui::Designer,
@@ -260,9 +269,13 @@ pub async fn setup(spawner: Spawner) -> State {
             crate::net::time_task(peripherals.WIFI).expect("the network time task is spawned exactly once"),
         );
     }
+    // The battery input, when the design selected an ADC pin; battery.rs owns the ADC code.
+    let (battery_adc, battery_pin) = crate::battery_init!(peripherals);
     State {
         display,
         backlight,
+        battery_adc,
+        battery_pin,
         screen,
         console,
         console_line,
@@ -395,6 +408,14 @@ async fn main(spawner: Spawner) -> ! {
                 // colour codes, and the host has to be able to recognise this line exactly.
                 esp_println::println!("TIME?");
                 state.last_time_ask = Some(Instant::now());
+            }
+        }
+        // The battery gauge follows the ADC pin the design selected, sampled about once a second.
+        if state.alive % 10 == 0 {
+            if let Some(adc) = state.battery_adc.as_mut() {
+                if let Some(raw) = state.battery_pin.sample(adc).await {
+                    state.screen.set_battery(ui::battery_percent(raw), false);
+                }
             }
         }
         // Asked every pass, for the same reason as the touch body: a design that changes on its own --

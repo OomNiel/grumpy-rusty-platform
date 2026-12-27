@@ -41,7 +41,7 @@ const {
     trianglePoints,
 } = compiled('designer/model');
 const { emitKdl, layoutDocument } = compiled('designer/kdl');
-const { emitUiRs, emitHandlersRs, designHasClock, BATTERY_CURVE } = compiled('designer/generate');
+const { emitUiRs, emitHandlersRs, designHasBattery, designHasClock, BATTERY_CURVE } = compiled('designer/generate');
 const { fontConstName } = compiled('designer/model');
 const {
     rgb565Expression,
@@ -2028,6 +2028,18 @@ test('a status bar names the battery input the firmware reads, and the handle ca
         'pub const BATTERY_PIN: Option<u8> = None;',
         'an unset pin is None, not a guessed GPIO',
     );
+});
+
+test('a hidden gauge or a design without a status bar names no battery ADC input', () => {
+    const hidden = widget('st', 'status_bar', { x: 0, y: 0, width: 240, height: 24 });
+    hidden.props.show_battery = false;
+    hidden.props.battery_pin = '35';
+    equal(designHasBattery(document(0, [hidden])), false, 'a hidden battery gauge asks for no ADC reading');
+    contains(emitUiRs(document(0, [hidden])), 'pub const BATTERY_PIN: Option<u8> = None;', 'and the pin is left unset');
+    equal(designHasBattery(document(0, [])), false, 'a design with no status bar asks for none either');
+    const shown = widget('st', 'status_bar', { x: 0, y: 0, width: 240, height: 24 });
+    shown.props.battery_pin = '35';
+    equal(designHasBattery(document(0, [shown])), true, 'a shown gauge with a pin does ask for it');
 });
 
 test('the gauge reads a measured discharge curve, not a straight line from empty to full', () => {

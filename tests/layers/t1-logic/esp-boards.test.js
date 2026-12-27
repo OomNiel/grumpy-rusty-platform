@@ -16,7 +16,7 @@ const { BOARDS, boardById, allTargets, rpTargets, espTargets } = compiled('board
 const { isEspBoard } = compiled('boards/types');
 const { displayFor, needsPanelChoice, panelChoices, defaultChoices } = compiled('boards/esp');
 const { templatesFor, generateProjectFiles, defaultTemplateFor, templatesOfferedFor } = compiled('generate/files');
-const { espDiagnosticLayout } = compiled('generate/esp');
+const { espDiagnosticLayout, emitBatteryRs } = compiled('generate/esp');
 
 const ESP_IDS = ['esp32-devkitc', 'lilygo-tqt', 'sunton-3248s035r'];
 
@@ -1046,6 +1046,31 @@ test('a Designer project carries the touch setting, and its firmware reads it', 
     });
     notContains(configOf(tqt), 'TOUCH_ENABLED', 'a board without a controller has nothing to switch');
     notContains(mainOf(tqt), 'const TOUCH', 'and no constant to read');
+});
+
+test('a Designer project carries battery ADC code only when the design selects a battery pin', () => {
+    const files = filesFor(espBoard('esp32-devkitc'), 'designer');
+    const battery = files.get('src/battery.rs');
+    ok(battery !== undefined, 'every Designer project has the battery module main.rs calls');
+    notContains(battery, 'use esp_hal::analog::adc', 'a design with no battery gauge has no ADC import');
+    notContains(battery, 'Adc::new', 'and no ADC setup at all');
+    contains(battery, 'pub async fn sample(&mut self, _adc: &mut BatteryAdc) -> Option<u16>', 'only the no-op hook');
+    contains(files.get('src/main.rs'), 'mod battery;', 'main.rs names the module');
+    contains(files.get('src/main.rs'), 'let (battery_adc, battery_pin) = crate::battery_init!(peripherals);', 'and builds the input');
+    contains(files.get('src/main.rs'), 'state.battery_pin.sample(adc).await', 'which the loop samples');
+    contains(files.get('src/main.rs'), 'state.screen.set_battery(ui::battery_percent(raw), false)', 'and hands to the gauge');
+    notContains(files.get('src/MainHeader.rs'), 'analog::adc', 'the ADC imports do not leak into the header');
+
+    const selected = emitBatteryRs(espBoard('esp32-devkitc'), true);
+    contains(selected, 'use esp_hal::analog::adc::{Adc, AdcConfig, AdcPin, Attenuation}', 'a selected pin brings the ADC in');
+    contains(selected, 'Adc::new($peripherals.ADC1, config)', 'opens the ADC on the selected pin only');
+    contains(selected, 'Some(35) =>', 'offers the board ADC pins');
+    contains(selected, 'adc.read_oneshot($pin)', 'reads the selected pin');
+    notContains(selected, 'GPIO26', 'and not a pin an ESP32 does not have on ADC1');
+
+    const s3 = emitBatteryRs(espBoard('lilygo-tqt'), true);
+    contains(s3, 'Some(10) =>', 'an ESP32-S3 selects from its own ADC1 pins');
+    notContains(s3, 'GPIO32', 'and not the classic ESP32 list');
 });
 
 test('a Designer project keeps the time in the RTC and asks a host when it has never been set', () => {

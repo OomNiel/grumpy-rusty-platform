@@ -34,6 +34,7 @@ import {
     type WiringProblem,
 } from '../boards/panels';
 import { emitPanelRs } from '../generate/rp-panel';
+import { emitBatteryRs } from '../generate/esp';
 import { readActiveProject, readProjectAt } from '../project/activeProject';
 import { pickSerialPort, serialPortCandidates, serialPortEntriesForPlatform } from '../flash/espFlash';
 import { runShellCommand, updateClock } from '../flash/clockSync';
@@ -65,7 +66,7 @@ import { buildCppImages } from './lvglImages';
 import { parseBdfFont, type DesignFontPixels } from './bitmapFont';
 import { bdfFromRaster, fontIdFromFile, isBitmapFontFile, type RasterisedFont } from './fontImport';
 import type { DesignerEvent } from './catalog';
-import { emitUiRs, handlerName, syncHandlerStubs, designHasClock, ESP_LOG_MACRO, RP_LOG_MACRO } from './generate';
+import { emitUiRs, handlerName, syncHandlerStubs, designHasBattery, designHasClock, ESP_LOG_MACRO, RP_LOG_MACRO } from './generate';
 import {
     documentFontSizes,
     emitHandlersCppHeader,
@@ -984,6 +985,25 @@ class DesignerPanel {
     }
 
     /**
+     * Keeps an ESP project's `src/battery.rs` in step with the design.
+     *
+     * The file carries the ADC setup only when the design's status bar shows a battery and names a pin;
+     * otherwise it is the no-op shape, so a design that does not use the gauge has no ADC reading code.
+     */
+    private async syncBatteryRs(document: DesignerDocument): Promise<void> {
+        const board = this.board;
+        if (board?.kind !== 'esp') {
+            return;
+        }
+        const uri = vscode.Uri.joinPath(this.folder, 'src', 'battery.rs');
+        const next = emitBatteryRs(board, designHasBattery(document));
+        if ((await readText(uri)) !== next) {
+            await writeProjectFile(this.folder, 'src/battery.rs', next);
+            this.output.appendLine('[designer] src/battery.rs rewritten from the design');
+        }
+    }
+
+    /**
      * Regenerates `src/panel.rs` from the wiring.
      *
      * The file is the Designer's, like `src/ui.rs`: the firmware's pins come from here and nowhere else. A
@@ -1030,7 +1050,13 @@ class DesignerPanel {
                 },
             ];
         }
-        const next = emitPanelRs({ board, wiring: this.wiring, touch, sd: cardModule });
+        const next = emitPanelRs({
+            board,
+            wiring: this.wiring,
+            touch,
+            sd: cardModule,
+            battery: designHasBattery(this.document),
+        });
         const uri = vscode.Uri.joinPath(this.folder, 'src', 'panel.rs');
         if ((await readText(uri)) !== next) {
             await writeProjectFile(this.folder, 'src/panel.rs', next);
@@ -1230,6 +1256,10 @@ class DesignerPanel {
         // for both languages.
         if (rendered.problems.length === 0) {
             await this.syncModule(document);
+            if (!this.isCppProject()) {
+                await this.syncPanelRs();
+                await this.syncBatteryRs(document);
+            }
         }
 
         // A declared font's pixels are only resent when the declarations changed: a report follows every

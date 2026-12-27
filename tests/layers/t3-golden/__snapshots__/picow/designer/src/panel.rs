@@ -315,6 +315,13 @@ pub fn init(p: Peripherals) -> (Hardware, Rest) {
     },
     )
 }
+impl Hardware {
+    /// Reads the battery pin once. This design has no battery input, so nothing is read.
+    #[allow(dead_code)]
+    pub fn sample_battery(&mut self) -> Option<u16> {
+        None
+    }
+}
 /// Holds the wireless chip's power switch low, for a design that does not use it.
 ///
 /// The pin comes back in `Rest` rather than being left in `Peripherals`: the network task is what

@@ -291,3 +291,10 @@ pub fn init(p: Peripherals) -> (Hardware, Rest) {
         Rest,
     )
 }
+impl Hardware {
+    /// Reads the battery pin once. This design has no battery input, so nothing is read.
+    #[allow(dead_code)]
+    pub fn sample_battery(&mut self) -> Option<u16> {
+        None
+    }
+}

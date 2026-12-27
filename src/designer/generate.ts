@@ -930,6 +930,21 @@ export function designHasClock(document: DesignerDocument): boolean {
 }
 
 /**
+ * Whether the design reads a battery through an ADC pin.
+ *
+ * A status bar only asks the firmware for a battery reading when its gauge is shown *and* a pin was
+ * chosen: a hidden gauge or an unset pin leaves the project with no ADC input at all.
+ */
+export function designHasBattery(document: DesignerDocument): boolean {
+    return document.widgets.some(
+        (widget) =>
+            widget.tag === 'status_bar' &&
+            widget.props.show_battery !== false &&
+            String(widget.props.battery_pin ?? '') !== '',
+    );
+}
+
+/**
  * The `View` enum a multi-view design gets.
  *
  * Variants come from the view ids (`viewEnumName`), because the app calls this from its own code and the file
@@ -1061,6 +1076,31 @@ export function emitUiRs(document: DesignerDocument, touch = true): string {
     const statusBars = document.widgets.filter(
         (widget) => widget.tag === 'status_bar' && widget.props.show_clock !== false,
     );
+    const batteryBars = document.widgets.filter(
+        (widget) => widget.tag === 'status_bar' && widget.props.show_battery !== false,
+    );
+    // The firmware calls this once a second with the ADC result. It always exists -- like the wall clock's
+    // setters -- so main.rs can be written once and a design that later gains a battery gauge needs no
+    // hand edit. A design with no gauge has nothing to update.
+    const batteryMethod = `    /// The level the battery gauge shows, 0-100, and whether it is charging.
+${
+    batteryBars.length === 0
+        ? '    ///\n    /// This design has no battery gauge, so it does nothing.\n'
+        : ''
+}    pub fn set_battery(&mut self, percent: u8, charging: bool) {
+${
+    batteryBars.length === 0
+        ? '        let _ = (percent, charging);'
+        : batteryBars
+            .map(
+                (bar) =>
+                    `        let _ = self.gui.borrow_mut().set_status_bar_battery(self.widgets.${rustFieldName(bar.id)}, percent, charging);`,
+            )
+            .join('\n')
+}
+    }
+
+`;
     const movement = movingClocks.length > 0 || statusBars.length > 0;
     // `Instant` is always needed: the wall clock's anchor is one, whether or not the design shows a
     // clock. `Duration` is the stepping fallback's business alone.
@@ -1148,9 +1188,14 @@ export function emitUiRs(document: DesignerDocument, touch = true): string {
     const viewMethods = multiView ? viewMethodsOf(document, views) : '';
     // The battery input, when the design's status bar names one. Constants rather than a field: the app has
     // to configure the ADC before the design exists, so the pin has to be readable at that moment.
-    const batteryBar = document.widgets.find(
-        (widget) => widget.tag === 'status_bar' && String(widget.props.battery_pin ?? '') !== '',
-    );
+    const batteryBar = designHasBattery(document)
+        ? document.widgets.find(
+            (widget) =>
+                widget.tag === 'status_bar' &&
+                widget.props.show_battery !== false &&
+                String(widget.props.battery_pin ?? '') !== '',
+        )
+        : undefined;
     const batteryPin = batteryBar === undefined ? undefined : Number(batteryBar.props.battery_pin);
     const batteryScale = batteryBar === undefined ? 2 : Number(batteryBar.props.battery_scale ?? 2);
 
@@ -1371,7 +1416,7 @@ ${armText}
         }
     }
 ${viewMethods}
-    /// True when something changed and the panel needs repainting.
+${batteryMethod}    /// True when something changed and the panel needs repainting.
 ${isDirtyDoc}    pub fn is_dirty(&self) -> bool {
 ${isDirty}
     }

@@ -444,9 +444,18 @@ ${touch ? `    // A board that has never been calibrated asks for its four corne
 #[embassy_executor::main(executor = "embassy_rp::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let mut state = setup(spawner).await;
-${lastVars}
+${lastVars}    // Counts loop passes so the battery pin is sampled about once a second.
+    let mut battery_ticks: u32 = 0;
     loop {
 ${touchBlock}${netTick}
+        // The battery gauge follows the ADC pin the design selected, when panel.rs was generated
+        // with a battery input. A design with none gets None here and no ADC is touched.
+        battery_ticks = battery_ticks.wrapping_add(1);
+        if battery_ticks % 50 == 0 {
+            if let Some(raw) = state.hardware.sample_battery() {
+                state.design.set_battery(ui::battery_percent(raw), false);
+            }
+        }
         // Events a widget queued (a click, a page change) are dispatched here, once per tick.
         state.design.pump();
 

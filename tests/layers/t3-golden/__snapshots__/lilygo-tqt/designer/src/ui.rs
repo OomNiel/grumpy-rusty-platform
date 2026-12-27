@@ -323,6 +323,13 @@ impl Designer {
         }
     }
 
+    /// The level the battery gauge shows, 0-100, and whether it is charging.
+    ///
+    /// This design has no battery gauge, so it does nothing.
+    pub fn set_battery(&mut self, percent: u8, charging: bool) {
+        let _ = (percent, charging);
+    }
+
     /// True when something changed and the panel needs repainting.
     pub fn is_dirty(&self) -> bool {
         !self.gui.borrow().dirty_regions().is_empty()

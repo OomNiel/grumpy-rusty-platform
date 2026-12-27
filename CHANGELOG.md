@@ -11,6 +11,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.41] - 2026-12-27
+
+### Fixed
+
+- **The status bar's battery gauge now follows the ADC pin the design selected.** Generated firmware samples
+  `BATTERY_PIN` about once a second, converts the raw sample with `ui::battery_percent` and hands the result to
+  the gauge, which used to stay at its built-in 85%. A Designer project reads only when its status bar shows the
+  gauge *and* a battery pin is chosen: a design without a status bar, or with the gauge hidden, gets no ADC
+  code at all (`src/battery.rs` on ESP, `src/panel.rs` on Pico), and `BATTERY_PIN` stays `None`. The generated
+  `battery.rs`/`panel.rs` follows the design on save, so choosing or clearing the pin in the Designer rewrites
+  the ADC wiring with it.
+
 ## [0.19.40] - 2026-12-27
 
 ### Fixed

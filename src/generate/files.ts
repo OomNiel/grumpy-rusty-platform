@@ -16,6 +16,7 @@ import { emitRpNetRs, isRpPanelTemplate, rpPanelMainFiles, type RpPanelTemplate 
 import {
     DESIGNER_FILES,
     RP_LOG_MACRO,
+    designHasBattery,
     emitHandlersRs,
     emitProjectKdl,
     emitStarterKdl,
@@ -386,11 +387,29 @@ export function generateProjectFiles(options: GenerateOptions): GeneratedFile[] 
     ];
 
     if (panel !== undefined) {
+        // The design a new project is born with: it has no status bar yet, so a freshly generated
+        // panel carries no battery input until the Designer adds one and rewrites panel.rs.
+        const batteryStarter = panel.template === 'designer'
+            ? starterDocument({
+                boardId: board.id,
+                panelWidth: panelModuleOrDefault(panel.wiring.panel).width,
+                panelHeight: panelModuleOrDefault(panel.wiring.panel).height,
+                rotation: panel.rotation,
+            })
+            : undefined;
         // The hardware the whole project is wired to. The Designer rewrites this file on every save, so it
         // is generated from the same wiring the wizard started from -- there is no second source of pins.
         files.push({
             path: RP_PANEL_PATH,
-            content: emitPanelRs({ board, wiring: panel.wiring, touch: panel.touch, sd: panel.sd }),
+            content: emitPanelRs({
+                board,
+                wiring: panel.wiring,
+                touch: panel.touch,
+                sd: panel.sd,
+                ...(panel.template === 'designer'
+                    ? { battery: batteryStarter !== undefined && designHasBattery(batteryStarter) }
+                    : {}),
+            }),
         });
         if (panel.sd) {
             files.push({
@@ -415,12 +434,7 @@ export function generateProjectFiles(options: GenerateOptions): GeneratedFile[] 
             // The four files a Designer project is born with: the design, the markup it compiles to, the Rust
             // that drives it and the code-behind the user fills in. The module's touch controller decides
             // whether the generated Rust carries the pointer plumbing at all.
-            const starter = starterDocument({
-                boardId: board.id,
-                panelWidth: panelModuleOrDefault(panel.wiring.panel).width,
-                panelHeight: panelModuleOrDefault(panel.wiring.panel).height,
-                rotation: panel.rotation,
-            });
+            const starter = batteryStarter!;
             files.push(
                 { path: DESIGNER_FILES.markup, content: emitStarterKdl(starter) },
                 { path: DESIGNER_FILES.rust, content: emitUiRs(starter, panel.touch) },

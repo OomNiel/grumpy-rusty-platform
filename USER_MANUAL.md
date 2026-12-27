@@ -1,6 +1,6 @@
 # User Manual — Grumpy's Rusty Platform for VS Code
 
-Version 0.19.40 · Extension ID `grumpy.grumpy-rusty-platform`
+Version 0.19.41 · Extension ID `grumpy.grumpy-rusty-platform`
 
 This manual covers every feature of the extension. For the AI assist in depth, see also `AI_ASSIST.md`.
 
@@ -51,7 +51,7 @@ git clone https://github.com/OomNiel/grumpy-rusty-platform.git
 cd grumpy-rusty-platform
 npm install && npm run compile
 npx vsce package
-code --install-extension grumpy-rusty-platform-0.19.40.vsix
+code --install-extension grumpy-rusty-platform-0.19.41.vsix
 ```
 
 Requirements: VS Code ≥ 1.90.0, Rust toolchain (installed via the extension if missing), Node.js for building.
@@ -278,7 +278,7 @@ A widget can declare **events** (clicked, pressed, valueChanged, submitted, scro
 
 A **Status bar** is one strip with three independent features: a free-text **label** on the left, a **clock**, and a **battery gauge**. Each of the latter two has its own *show* switch and its own place — centre or right; two right-aligned features stack along the right edge (clock first, gauge at the far right) and two centred ones share the middle. One **Font scale** (1–4, `1.5` is half again) magnifies all three, so a bar stays legible on a larger panel without a second design, and each feature has its own colour (*Label colour*, *Clock colour*, *Battery colour* — the gauge goes red at 15 % or less and green while charging when unset).
 
-**The battery input.** *Battery pin* is a list of the chosen board's **own ADC pins**, and a pin the board already uses says what for; *Battery scale* is what multiplies the pin voltage to give the battery voltage (2 for a divider that halves it, 1 when the cell is measured directly). The generated `ui.rs` carries `BATTERY_PIN`, `BATTERY_SCALE` and `battery_percent(raw)`, and the firmware samples the pin once a second and hands the gauge the result. The percentage comes from a **measured single-cell Li-ion curve** (2.75 V = 0 %, 4.20 V = 100 %, 24 points, interpolated between them and clamped outside), not a straight line from empty to full — the middle of the discharge curve is nearly flat, and a straight line read 0 % on a cell that still had 10 % in it.
+**The battery input.** *Battery pin* is a list of the chosen board's **own ADC pins**, and a pin the board already uses says what for; *Battery scale* is what multiplies the pin voltage to give the battery voltage (2 for a divider that halves it, 1 when the cell is measured directly). The generated `ui.rs` carries `BATTERY_PIN`, `BATTERY_SCALE` and `battery_percent(raw)`, and the firmware samples the pin once a second and hands the gauge the result. The ADC reading is generated only while the status bar's gauge is shown and a pin is chosen: a design with no status bar, or with the gauge hidden, gets no ADC setup at all and leaves `BATTERY_PIN` as `None`. The percentage comes from a **measured single-cell Li-ion curve** (2.75 V = 0 %, 4.20 V = 100 %, 24 points, interpolated between them and clamped outside), not a straight line from empty to full — the middle of the discharge curve is nearly flat, and a straight line read 0 % on a cell that still had 10 % in it.
 
 **Setting it from code.** All three are set at run time from `src/ui_handlers.rs` or your `main.rs`:
 

@@ -23,6 +23,9 @@ mod ui_handlers;
 // Where the time comes from when no PC is listening on the cable.
 mod net;
 
+// The battery ADC input, when the design's status bar selects one.
+mod battery;
+
 // The card a design's `sd:/NAME.BMP` images are read from.
 #[cfg(feature = "sd")]
 mod sd;
@@ -185,6 +188,12 @@ pub struct State {
 
     /// How much of that line is filled.
     console_len: usize,
+
+    /// The ADC the status bar’s battery gauge reads, when the design selected a battery pin.
+    battery_adc: Option<battery::BatteryAdc>,
+
+    /// The selected battery pin, or None when the design has no battery input.
+    battery_pin: battery::BatteryPin,
 
     /// The design, built on the first calibrated frame and driven by touch from then on.
     screen: Option<&'static mut ui::Designer>,
@@ -516,6 +525,8 @@ pub async fn setup(spawner: Spawner) -> State {
     let calibrated = stored.is_some();
     // The design, built once on the first calibrated frame and driven by touch from then on.
     let mut screen: Option<&'static mut ui::Designer> = None;
+    // The battery input, when the design selected an ADC pin; battery.rs owns the ADC code.
+    let (battery_adc, battery_pin) = crate::battery_init!(peripherals);
     State {
         display,
         backlight,
@@ -558,6 +569,8 @@ pub async fn setup(spawner: Spawner) -> State {
         console,
         console_line,
         console_len,
+        battery_adc,
+        battery_pin,
         screen,
         wall_clock,
         wall_clock_applied,
@@ -1021,6 +1034,18 @@ async fn main(spawner: Spawner) -> ! {
                 state.redraw_box = true;
             }
             state.was_touched = state.pressed;
+        }
+
+        // The battery gauge follows the ADC pin the design selected, sampled about once a second.
+        if state.ticks % 50 == 0 {
+            if let Some(adc) = state.battery_adc.as_mut() {
+                if let Some(raw) = state.battery_pin.sample(adc).await {
+                    let percent = ui::battery_percent(raw);
+                    if let Some(design) = state.screen.as_mut() {
+                        design.set_battery(percent, false);
+                    }
+                }
+            }
         }
 
         // The design paints what changed on every pass, not only while a finger is down. A clock with

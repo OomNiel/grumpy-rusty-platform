@@ -15,6 +15,7 @@ const { compiled } = require('../../lib/harness');
 const { boardById } = compiled('boards/catalog');
 const { defaultWiring, panelModule, parseWiring, validateWiring, wiringFile } = compiled('boards/panels');
 const { generateProjectFiles, templatesFor } = compiled('generate/files');
+const { emitPanelRs } = compiled('generate/rp-panel');
 const { DESIGNER_FILES } = compiled('designer/generate');
 const { DESIGNER_HARDWARE_PATH } = compiled('designer/model');
 
@@ -67,6 +68,30 @@ test('the loop renders the damaged rectangles, so a moving clock hand erases the
  * the panel runs at, so every frame came back as noise; and a turned panel addresses its pixels transposed,
  * so even a good reading landed somewhere else.
  */
+test('the panel carries an ADC input only when the design selects a battery pin', () => {
+    const panel = project('pico', 'designer').get('src/panel.rs');
+    const main = project('pico', 'designer').get('src/main.rs');
+    notContains(panel, 'adc::Adc::new_blocking', 'a design without a battery gauge configures no ADC');
+    notContains(panel, 'adc::Channel::new_pin', 'and takes no ADC pin');
+    contains(panel, 'pub fn sample_battery(&mut self) -> Option<u16>', 'but keeps the hook main.rs calls');
+    contains(main, 'state.hardware.sample_battery()', 'which the loop samples once a second');
+    contains(main, 'state.design.set_battery(ui::battery_percent(raw), false)', 'and hands to the gauge');
+
+    const board = boardById('pico');
+    const wiring = defaultWiring(board, 'ili9341');
+    const selected = emitPanelRs({ board, wiring, touch: true, sd: false, battery: true });
+    contains(selected, 'adc::Adc::new_blocking(p.ADC, adc::Config::default())', 'a selected battery pin opens the ADC');
+    contains(selected, 'Some(26) => Some(adc::Channel::new_pin(p.PIN_26, Pull::None))', 'and takes its channel');
+    contains(selected, 'battery.adc.blocking_read(&mut battery.channel)', 'the sample is a blocking read of that pin');
+
+    // On a Pico W, GPIO29 is the CYW43 clock and returns in Rest: the battery match must not take it too.
+    const wBoard = boardById('picow');
+    const wWiring = defaultWiring(wBoard, 'ili9341');
+    const wSelected = emitPanelRs({ board: wBoard, wiring: wWiring, touch: true, sd: false, battery: true });
+    notContains(wSelected, 'Some(29) =>', 'the wireless chip keeps its clock pin');
+    contains(wSelected, 'Some(28) =>', 'and the free ADC pins are still offered');
+});
+
 test('a touch reading runs the bus at the controller\'s own clock, not the panel\'s', () => {
     const panel = project('pico2w', 'designer').get('src/panel.rs');
     contains(panel, 'const TOUCH_CLOCK_HZ: u32 = 1_000_000;');
