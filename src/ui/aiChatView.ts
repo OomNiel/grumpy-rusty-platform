@@ -18,6 +18,7 @@
  */
 
 import * as vscode from 'vscode';
+import * as os from 'os';
 import * as path from 'path';
 import {
     assistantEnabled,
@@ -52,6 +53,15 @@ import { chatWithTools } from '../ai/assistantTools';
 import { describeWrites, planWrites, type SettingSpec } from '../ai/panelSettings';
 import { findRunningLlamaServer } from '../ai/llamaServer';
 import { endpointMismatchHint } from '../ai/localModels';
+import { contextCeilingFor } from '../ai/modelSpecs';
+import { beginAgentEditSession, lastSessionId, type AgentEditSession } from '../ai/editSessionStore';
+import { revertLastAgentEdit } from '../ai/editSession';
+import { digestPrompt, ensureApiDigest } from '../ai/apiDigest';
+import { verifyProjectBuild } from '../ai/assistantTools';
+import { runAgentEval } from '../ai/agentEval';
+import { isRevertRequest } from '../ai/agentMode';
+import { agentRulesBlock } from '../ai/agentRules';
+import { autoContextFor, contextUse, effectiveContextSize, planTranscript, promptBudget } from '../ai/promptBudget';
 
 import { chooseLocalModel, unloadLoadedModel } from '../ai/localModelSetup';
 import { registerAssistantSwitchCommands } from '../ai/assistantSwitch';
@@ -856,14 +866,57 @@ async function contextBlock(consoleOnly = false): Promise<string> {
 }
 
 /** The system message for a free-form question. */
-function chatSystem(context: string, tools: boolean, internet: boolean): ChatMessage {
+function chatSystem(context: string, tools: boolean, internet: boolean, agent: boolean): ChatMessage {
     // The tool paragraph comes before the project facts: it says what the model may *do*, and the facts say what
     // it may *assume*. Without it a model refuses a build it could have run (see `chatToolGuidance`).
     const guidance = tools ? `\n\n${chatToolGuidance(internet)}` : '';
+    // Agent mode changes the *shape* of the answer (edit, do not paste), so it is passed into the prompt rather
+    // than appended: `chatSystemPrompt` is where the two shapes live, and both must not appear at once. The
+    // generic rules follow it; the project's house rules travel in `context`, after them, and win (see
+    // `agentRulesBlock`).
+    const rules = agent && tools ? `\n\n${agentRulesBlock()}` : '';
     return {
         role: 'system',
-        content: `${chatSystemPrompt(assistLanguage)}${guidance}\n\n${context}`
+        content: `${chatSystemPrompt(assistLanguage, agent && tools)}${rules}${guidance}\n\n${context}`
     };
+}
+
+/**
+ * The project's API notes, for agent mode.
+ *
+ * Read from `.rusty/api-notes.md` and refreshed when the dependency list changed — and only with **Internet
+ * on**, because fetching the pages tells docs.rs which crates this project uses. A failure here is never
+ * fatal: the model still has `fetch_web_page` and the build loop.
+ */
+async function apiNotes(allowNetwork: boolean): Promise<string> {
+    try {
+        const project = await readActiveProject();
+        if (!project) return '';
+        const cargo = vscode.Uri.joinPath(project.folder, 'Cargo.toml');
+        const bytes = await vscode.workspace.fs.readFile(cargo);
+        const notes = await ensureApiDigest(project.folder, Buffer.from(bytes).toString('utf8'), allowNetwork);
+        return digestPrompt(notes);
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * The window the answering server actually has, from `/props` — cached for a few seconds.
+ *
+ * The setting says what the extension *asks for* when it starts a runtime; a server started by hand (or by a
+ * systemd unit) keeps its own `--ctx-size`, and sending more is refused with `exceed_context_size_error`. The
+ * probe is the same one the panel uses to recognise a llama-server, so this costs no extra round trip in
+ * practice. `undefined` means "the server did not say", and the caller then trusts the setting.
+ */
+let servedWindowCache: { at: number; endpoint: string; value: number | undefined } = { at: 0, endpoint: '', value: undefined };
+
+async function servedContextSize(endpoint: string): Promise<number | undefined> {
+    if (servedWindowCache.endpoint === endpoint && Date.now() - servedWindowCache.at < 5000) return servedWindowCache.value;
+    const running = await findRunningLlamaServer(endpoint).catch(() => undefined);
+    const value = running?.contextSize;
+    servedWindowCache = { at: Date.now(), endpoint, value };
+    return value;
 }
 
 async function ask(text: string, consoleOnly = false): Promise<void> {
@@ -880,6 +933,22 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
         return;
     }
     const chat = ensureActive();
+    // "revert" is the extension's, not the model's (2026-12-08: typed into the chat, it got "I cannot revert
+    // changes without knowing the specific changes"). There is nothing to ask a model: the snapshot is ours.
+    if (agentEditRoot && lastSessionId(agentEditRoot.fsPath) && isRevertRequest(text)) {
+        chat.turns.push({ role: 'user', text });
+        remember();
+        postChats();
+        post({ type: 'turn', role: 'user', text });
+        const summary = await revertLastAgentEdit(agentEditRoot);
+        log(`assistant: ${summary}`);
+        chat.turns.push({ role: 'assistant', text: summary });
+        remember();
+        postChats();
+        post({ type: 'turn', role: 'assistant', text: summary, final: true, index: chat.turns.length - 1 });
+        await refreshAiChat(true);
+        return;
+    }
     chat.turns.push({ role: 'user', text });
     remember();
     postChats();
@@ -887,12 +956,49 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
 
     busy = true;
     let controller: AbortController | undefined;
+    // Agent mode's undo record. Created before the model can write anything; `finish()` is what makes it
+    // revertable, and it is called whether the turn succeeded, failed or was stopped.
+    let session: AgentEditSession | undefined;
     try {
         const context = await contextBlock(consoleOnly);
+        const notes = cfg.agentEdits ? await apiNotes(cfg.internetTools) : '';
+        if (cfg.agentEdits && cfg.tools && agentEditRoot) {
+            session = beginAgentEditSession(agentEditRoot.fsPath, text.trim().slice(0, 80));
+        }
         const messages: ChatMessage[] = [
-            chatSystem(context, cfg.tools, cfg.internetTools),
+            chatSystem(context, cfg.tools, cfg.internetTools, cfg.agentEdits),
             ...chat.turns.map((t) => ({ role: t.role, content: t.text }))
         ];
+        if (notes) {
+            const system = messages[0];
+            messages[0] = { role: 'system', content: `${system?.content ?? ''}\n\n${notes}` };
+        }
+        // THE WINDOW IS THE SERVER'S, NOT THE SETTING'S (asked 2026-12-09). A running llama-server keeps the
+        // `--ctx-size` it was started with, so the setting alone cannot lift the limit — and the transcript was
+        // never measured, which turned a long conversation into a refused request
+        // (`exceed_context_size_error`). Both halves are handled here, before anything is sent.
+        const served = await servedContextSize(cfg.endpoint);
+        // `contextSize: 0` is Auto — resolved here, once, from the memory this machine has right now.
+        const configured = cfg.contextSize > 0
+            ? cfg.contextSize
+            : autoContextFor(os.freemem() / (1024 * 1024 * 1024), contextCeilingFor(os.totalmem() / (1024 * 1024 * 1024)));
+        const window = effectiveContextSize(configured, served);
+        if (window.mismatch) {
+            log(`assistant: ${window.mismatch}`);
+            post({ type: 'status', text: window.mismatch });
+        }
+        const room = promptBudget(window.size, cfg.maxTokens);
+        const plan = planTranscript(messages, room);
+        // What this request will occupy: the planned prompt plus the room the answer may use, against the window
+        // the server has. Posted before the request so the gauge moves as the turn starts, not when it ends.
+        const planned = contextUse(Math.min(plan.tokens, room) + Math.max(0, cfg.maxTokens), window.size);
+        lastContextUse = planned;
+        post({ type: 'context', use: planned });
+        const outgoing = plan.trimmed ? plan.kept : messages;
+        if (plan.trimmed) {
+            log(`assistant: the transcript is about ${plan.tokens} tokens; sending ${plan.room} — ${plan.dropped} message(s) left out`);
+            post({ type: 'tool', phase: 'result', result: { name: 'compact', ok: true, output: plan.note } });
+        }
         post({ type: 'busy', busy: true, message: 'thinking…' });
 
         controller = new AbortController();
@@ -901,16 +1007,31 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
         // address has nothing behind it, gets a llama-server up and sends the question again — the extension is
         // not allowed to end at "No server answered" while llama.cpp is on the disk (asked 2026-10-04).
         const outcome = cfg.tools
-            ? await chatWithTools(cfg, messages, {
+            ? await chatWithTools(cfg, outgoing, {
                 signal: controller.signal,
                 onToken: (t) => post({ type: 'token', text: t }),
                 // Tokens, elapsed and context, on the same half-second heartbeat the editor's notification uses.
-                onProgress: (info) => post({ type: 'busy', busy: true, message: describeProgress(info) }),
+                onProgress: (info) => {
+                    post({ type: 'busy', busy: true, message: describeProgress(info) });
+                    // The server's own count beats the estimate: it is what the window is actually charged.
+                    if (info.promptTokens !== undefined && info.contextSize) {
+                        lastContextUse = contextUse(info.promptTokens + (info.tokens || 0), info.contextSize);
+                        post({ type: 'context', use: lastContextUse });
+                    }
+                },
                 // The rescue's steps (starting or installing a llama-server) are progress, not silence.
                 onStep: (message) => post({ type: 'busy', busy: true, message }),
                 // Show the developer what the model is asking the machine to do, and what it got back.
                 onToolCall: (call) => post({ type: 'tool', phase: 'call', call }),
                 onToolResult: (result) => post({ type: 'tool', phase: 'result', result }),
+                // The snapshot before the first byte of a file changes — this is what Revert restores.
+                beforeWrite: session ? (fsPath) => session!.before(fsPath) : undefined,
+                // The host's own build, when the model finished editing without one that passed.
+                verifyBuild: cfg.agentEdits ? verifyProjectBuild : undefined,
+                onRepairRound: (round, report) => {
+                    log(`assistant: agent build failed — repair round ${round}; ${report.split('\n')[0] ?? ''}`);
+                    post({ type: 'status', text: `The build failed — fixing what the compiler said (${round}/3)…` });
+                },
                 // A server without native tool calling makes the model answer with the call as text. Say so once:
                 // the JSON in the transcript is otherwise a mystery, and `--jinja` is the fix.
                 onTextToolCall: (count) =>
@@ -921,11 +1042,19 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
                             'run anyway. To get native tool calling, start llama-server with --jinja.'
                     })
             })
-            : await chatWithRescue(cfg, messages, {
+            : await chatWithRescue(cfg, outgoing, {
                 signal: controller.signal,
                 onToken: (t) => post({ type: 'token', text: t }),
                 // Tokens, elapsed and context, on the same half-second heartbeat the editor's notification uses.
-                onProgress: (info) => post({ type: 'busy', busy: true, message: describeProgress(info) }),
+                onProgress: (info) => {
+                    post({ type: 'busy', busy: true, message: describeProgress(info) });
+                    // The same live reading as the tool path: without tools the gauge would otherwise sit at the
+                    // planning estimate for the whole turn.
+                    if (info.promptTokens !== undefined && info.contextSize) {
+                        lastContextUse = contextUse(info.promptTokens + (info.tokens || 0), info.contextSize);
+                        post({ type: 'context', use: lastContextUse });
+                    }
+                },
                 // The rescue's steps (starting or installing a llama-server) are progress, not silence.
                 onStep: (message) => post({ type: 'busy', busy: true, message })
             });
@@ -972,17 +1101,49 @@ async function ask(text: string, consoleOnly = false): Promise<void> {
         }
         post({ type: 'error', message });
     } finally {
+        // The undo record is closed whatever happened — a stopped turn that already wrote a file must still be
+        // revertable. `finish` writes nothing when no file was touched, so a read-only question leaves the
+        // previous turn's Revert in place.
+        if (session) {
+            try {
+                const manifest = await session.finish();
+                if (manifest.files.length > 0) {
+                    log(`assistant: agent changed ${manifest.files.length} file(s) — Revert is available`);
+                    post({
+                        type: 'status',
+                        text: `Agent changed ${manifest.files.length} file(s) — press Revert to put them back.`
+                    });
+                    void pushState();
+                }
+            } catch (error) {
+                logError(error);
+            }
+        }
         if (abortable === controller) abortable = undefined;
         busy = false;
         post({ type: 'busy', busy: false });
     }
 }
 
+/**
+ * The last context measurement, so the gauge is right when a panel opens — and so a turn that ends does not blank
+ * it. Set at three points: after the transcript is planned (what is about to be sent), on every progress tick
+ * when the server reports prompt tokens, and after the turn (the same number, kept).
+ */
+let lastContextUse: { percent: number; level: 'low' | 'high' | 'full'; detail: string } | undefined;
+
 /** Posts the model/settings state the panel renders. */
 async function pushState(fresh = false): Promise<void> {
     try {
         const state = await panelState(fresh);
         const cfg = assistantConfig();
+        const assistant = configView('rustyPlatform.assistant');
+        // The ceiling is a fact about this machine, not about the assistant: total memory is what bounds the
+        // window a local model can be given without the weights becoming the smaller half of the bill.
+        const totalRamGb = os.totalmem() / (1024 * 1024 * 1024);
+        const availableGb = os.freemem() / (1024 * 1024 * 1024);
+        const ceiling = contextCeilingFor(totalRamGb);
+        const auto = autoContextFor(availableGb, ceiling);
         post({
             type: 'state',
             state: {
@@ -992,10 +1153,21 @@ async function pushState(fresh = false): Promise<void> {
                 showDiff: cfg.showDiff,
                 aiTools: cfg.tools,
                 aiInternet: cfg.internetTools,
+                agentEdits: cfg.agentEdits,
+                // The Revert button is shown only when there is something to put back.
+                canRevert: !!agentEditRoot && lastSessionId(agentEditRoot.fsPath) !== undefined,
                 assistantOn: cfg.enabled,
                 stopAtStartup: cfg.stopServersAtStartup,
                 contextSize: cfg.contextSize,
                 maxTokens: cfg.maxTokens,
+                loadGpu: String(assistant.get<string>('loadGpu', 'auto') ?? 'auto'),
+                gpuLayers: cfg.gpuLayers,
+                contextCeiling: ceiling,
+                totalRamGb: Math.round(totalRamGb),
+                contextUse: lastContextUse,
+                autoContext: auto,
+                autoContextText: `Auto: ${auto.toLocaleString('en-US')} tokens — half of this machine's `
+                    + `${Math.max(0, Math.round(availableGb))} GB available, at about 96 KiB of cache per token.`,
                 hint: state.hint,
                 pinned: state.pinned,
                 enabled: state.enabled,
@@ -1027,12 +1199,37 @@ interface SettingsSnapshot {
      */
     aiInternet: boolean;
     /**
+     * **Agent on**: the model edits the project and builds it, instead of describing the work. Its prompt is
+     * `agentMode.agentEditGuidance`, and its safety net is the edit session behind **Revert**.
+     */
+    agentEdits: boolean;
+    /** Whether the last agent turn left files that **Revert** can put back. */
+    canRevert: boolean;
+    /**
      * The model's own two numbers (asked 2026-10-13). Editable in the form because they are not trivia: the
      * prompt is measured against `contextSize` and the answer against `maxTokens`, so between them they decide
      * how much can be asked for at once.
      */
     contextSize: number;
     maxTokens: number;
+    /**
+     * GPU offload, as the two settings behind the one control: `loadGpu` is the ratio llama.cpp is started
+     * with, `gpuLayers` the layer count the extension's own runtime is started with. The form shows one row
+     * and writes whichever setting belongs to the chosen engine, so the two cannot disagree with each other.
+     */
+    loadGpu: string;
+    gpuLayers: number;
+    /**
+     * The largest context window this machine is offered, and the memory it was worked out from — the form's
+     * own ceiling, so a number that cannot load is not on offer.
+     */
+    contextCeiling: number;
+    totalRamGb: number;
+    /** The window **Auto** (`contextSize: 0`) would pick on this machine, and the sentence explaining it. */
+    autoContext: number;
+    autoContextText: string;
+    /** The gauge's last reading, or undefined before the first request in this window. */
+    contextUse?: { percent: number; level: 'low' | 'high' | 'full'; detail: string };
     hint: string;
     pinned: string;
     enabled: boolean;
@@ -1174,6 +1371,18 @@ function html(webview: vscode.Webview): string {
     .turn.tool { opacity: .85; font-size: .9em; border-left: 2px solid var(--vscode-textLink-foreground); padding-left: 6px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .turn pre { background: var(--vscode-textCodeBlock-background); padding: 6px; border-radius: 4px; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .busy { opacity: .8; font-style: italic; }
+    /* One line of explanation under a settings block: which settings an engine has, and the machine's own
+       context ceiling. */
+    .engineNote { font-size: .85em; opacity: .8; margin: 2px 0 6px; }
+    /* The context gauge: one thin bar and a percentage, beside "Console only". It has to be readable at a
+       glance and take no room, because it is checked mid-conversation rather than studied. */
+    #contextGauge { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; font-size: .85em; }
+    #contextBar { width: 74px; height: 7px; border-radius: 4px; background: var(--vscode-input-background);
+        border: 1px solid var(--vscode-input-border, transparent); overflow: hidden; }
+    #contextFill { height: 100%; width: 0%; background: var(--vscode-charts-green, #3fa45b); transition: width .25s ease; }
+    #contextGauge.high #contextFill { background: var(--vscode-charts-yellow, #d7a600); }
+    #contextGauge.full #contextFill { background: var(--vscode-charts-red, #d9534f); }
+    #contextPct { opacity: .85; min-width: 3ch; text-align: right; }
     .error { color: var(--vscode-errorForeground); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     textarea, input, select { width: 100%; box-sizing: border-box; background: var(--vscode-input-background);
         color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; padding: 4px; }
@@ -1218,6 +1427,9 @@ function html(webview: vscode.Webview): string {
         <label title="Let the model search the web and read public pages for datasheets, pinouts, display specifications and module documentation. Off by default: with it on, the searches the model writes leave this machine (the model itself still runs locally).">
             <input id="internetOn" type="checkbox" style="width:auto"> <span>Internet on</span>
         </label>
+        <label title="Work in the project instead of describing work: the model reads the files it changes, writes them, then builds and fixes what the compiler reports. Every file it touches can be put back with Revert. Needs Tools on.">
+            <input id="agentOn" type="checkbox" style="width:auto"> <span>Agent on</span>
+        </label>
     </div>
     <div class="row" id="assistMode">
         <label><input type="radio" name="assistMode" id="fullAssist" value="full" checked><span>Full Assist</span></label>
@@ -1234,6 +1446,9 @@ function html(webview: vscode.Webview): string {
         <label title="Send only the Debug Console to the model — not the file, the Problems pane or the board facts. For &quot;what does this console output mean?&quot;, where a defmt stream would otherwise be drowned out by everything else.">
             <input id="consoleOnly" type="checkbox" style="width:auto"> <span>Console only</span>
         </label>
+        <span id="contextGauge" title="Context used by the last request" hidden>
+            <span id="contextBar"><span id="contextFill"></span></span><span id="contextPct">—%</span>
+        </span>
     </div>
     <textarea id="prompt" title="Enter sends · Shift+Enter starts a new line" placeholder="Ask about this project, or describe a change — e.g. &quot;blink the on-board LED once a second&quot;"></textarea>
     <div class="row" id="actions">
@@ -1241,25 +1456,40 @@ function html(webview: vscode.Webview): string {
         <button id="abort" class="secondary" title="Stop the answer that is being written — it is not kept">Abort</button>
         <button id="implement" class="secondary" title="Insert a ✎ AI block at the caret">Implement in Function…</button>
         <button id="repair" class="secondary" title="Run cargo check and fix what it can">Fix the Build…</button>
+        <button id="revertAgent" class="secondary" hidden title="Put back every file the last agent turn changed — files you edited afterwards are left alone">Revert</button>
     </div>
     <details id="settingsBlock">
         <summary>Model &amp; settings</summary>
-        <label>Backend</label>
+        <label for="backend">Select Inference engine</label>
         <select id="backend">
             <option value="off">Off</option>
-            <option value="external">A server I run (OpenAI-compatible)</option>
+            <option value="external">llama.cpp</option>
             <option value="bundled">The extension's own runtime</option>
         </select>
-        <label>Endpoint</label>
-        <input id="endpoint" type="text" placeholder="http://127.0.0.1:1234/v1">
-        <label>Model id (empty = the server decides)</label>
-        <input id="model" type="text" placeholder="qwen2.5-coder-7b-instruct">
+        <div id="engineOffNote" class="engineNote" hidden>Nothing is configured while the engine is off — choose llama.cpp or the extension's own runtime.</div>
+        <div id="engineRemote" data-engine="external">
+            <label for="endpoint">Endpoint</label>
+            <input id="endpoint" type="text" placeholder="http://127.0.0.1:1234/v1">
+            <label for="model">Model id (empty = the server decides)</label>
+            <input id="model" type="text" placeholder="qwen2.5-coder-7b-instruct">
+        </div>
+        <div id="engineModel" data-engine="external bundled">
+            <label for="gpuOffload" title="How many layers go to the GPU. Auto decides from the model and this machine's memory; the extension's own runtime offers off or all layers.">GPU Offload</label>
+            <select id="gpuOffload">
+                <option value="auto">Auto — decide from the model and this machine</option>
+                <option value="off">Off — CPU only</option>
+                <option value="max">Maximum — all layers on the GPU</option>
+            </select>
+            <label for="contextSize">Context window (tokens)</label>
+            <input id="contextSize" type="number" min="0" max="262144" step="512" title="The window, in tokens. 0 = Auto.">
+            <label title="Use as much context as this machine's free memory allows (half of it, at ~96 KiB of cache per token), up to this machine's ceiling."><input id="contextAuto" type="checkbox" style="width:auto"> Auto — as much as free memory allows</label>
+            <div id="contextNote" class="engineNote"></div>
+            <label for="maxTokens">Longest answer (tokens)</label>
+            <input id="maxTokens" type="number" min="64" max="16384" step="64" title="The answer budget, in tokens.">
+            <label title="No cap on the answer at all: the request leaves the budget out and only the context window limits it."><input id="maxTokensUnlimited" type="checkbox" style="width:auto"> Unlimited — bounded only by the context window</label>
+        </div>
         <label><input id="showDiff" type="checkbox" style="width:auto"> Show a diff before applying</label>
         <label title="A window that opens with the assistant off unloads the models and stops the llama-server"><input id="stopAtStartup" type="checkbox" style="width:auto"> Stop the local servers when a window starts with the assist off</label>
-        <label title="The context window the bundled runtime is started with, in tokens. 0 lets the extension size it to hold the answer budget plus 2048.">Context window (tokens)</label>
-        <input id="contextSize" type="number" min="0" max="262144" step="512" title="The window, in tokens. 0 = size it to fit the answer budget.">
-        <label title="The longest answer the model may write. Raising it for a thinking model leaves less room for the prompt inside the same window, so the two numbers belong together.">Longest answer (tokens)</label>
-        <input id="maxTokens" type="number" min="64" max="16384" step="64" title="The answer budget, in tokens.">
         <div class="row" style="margin-top:8px">
             <button id="save">Save</button>
             <button id="choose" class="secondary">Choose a local model…</button>
@@ -1380,6 +1610,27 @@ function html(webview: vscode.Webview): string {
         if (stop) stop.disabled = !busy;
     }
 
+    // The context gauge, live from the extension: the percentage of the window the last request occupied.
+    // The level is decided by the host (promptBudget.contextUse), so the thresholds have one home, tested
+    // there rather than duplicated in a colour table here.
+    function setContextUse(use) {
+        const gauge = document.getElementById('contextGauge');
+        if (!gauge) return;
+        if (!use || typeof use.percent !== 'number') {
+            gauge.hidden = true;
+            return;
+        }
+        gauge.hidden = false;
+        gauge.classList.toggle('high', use.level === 'high');
+        gauge.classList.toggle('full', use.level === 'full');
+        gauge.title = 'Context used: ' + (use.detail || use.percent + '%')
+            + (use.level === 'full' ? ' — the next long turn will start trimming earlier messages.' : '');
+        const fill = document.getElementById('contextFill');
+        if (fill) fill.style.width = Math.max(2, Math.min(100, use.percent)) + '%';
+        const pct = document.getElementById('contextPct');
+        if (pct) pct.textContent = use.percent + '%';
+    }
+
     function setting(id, value) {
         const el = document.getElementById(id);
         if (!el) return;
@@ -1405,28 +1656,134 @@ function html(webview: vscode.Webview): string {
     // is what stops a form that has not caught up from writing a stale address over a fresh pin: on
     // 2026-10-04 the view still held LM Studio's 1234 after "use the llama-server on 8080", the user pressed
     // Save, and every prompt after that failed with "No server answered" (see refreshAssistantView).
-    let applied = { backend: '', endpoint: '', model: '', showDiff: false, contextSize: '', maxTokens: '' };
+    //
+    // loadGpu and gpuLayers are one control on screen and two settings underneath: Save keeps the one that
+    // belongs to the other engine at its stored value, so an untouched form never rewrites it.
+    let applied = {
+        backend: '', endpoint: '', model: '', showDiff: false, contextSize: '', maxTokens: '',
+        loadGpu: 'auto', gpuLayers: 0
+    };
+    // The last state the host sent, so switching the engine can put the GPU row back on the value that
+    // belongs to it instead of leaving the select on whatever option happened to be first.
+    let lastState = {};
+
+    // ---- one control per engine: what to show, and what the GPU row means ----
+    // Asked 2026-12-08: "make sure that only the settings that is relevant for the chosen inference engine is
+    // visible". Endpoint and model id are the server's; the runtime fills both in itself. The GPU row is the
+    // only one that maps to a different *setting* per engine, so it keeps one look and writes the right key.
+    const GPU_LABELS = {
+        auto: 'Auto — decide from the model and this machine',
+        off: 'Off — CPU only',
+        max: 'Maximum — all layers on the GPU'
+    };
+    function gpuOptionsFor(engine) {
+        // Auto is the ratio llama.cpp is started with. The built-in runtime takes a layer *count* (0 or 999),
+        // and "auto" there means the same as off — so it is not offered rather than offered and ignored.
+        return engine === 'bundled' ? ['off', 'max'] : ['auto', 'off', 'max'];
+    }
+    function gpuValueFor(engine, state) {
+        if (engine === 'bundled') return Number(state.gpuLayers) > 0 ? 'max' : 'off';
+        const ratio = String(state.loadGpu || 'auto');
+        return ratio === 'off' || ratio === 'max' ? ratio : 'auto';
+    }
+    function syncGpuOptions(engine, value) {
+        const select = document.getElementById('gpuOffload');
+        if (!select) return;
+        if (select.dataset.engine !== engine) {
+            const options = gpuOptionsFor(engine).map((option) => {
+                const el = document.createElement('option');
+                el.value = option;
+                el.textContent = GPU_LABELS[option];
+                return el;
+            });
+            select.replaceChildren(...options);
+            select.dataset.engine = engine;
+        }
+        if (value !== undefined && gpuOptionsFor(engine).includes(value)) select.value = value;
+    }
+    function syncEngineFields() {
+        const engine = document.getElementById('backend').value;
+        for (const block of document.querySelectorAll('[data-engine]')) {
+            block.hidden = !block.dataset.engine.split(' ').includes(engine);
+        }
+        const offNote = document.getElementById('engineOffNote');
+        if (offNote) offNote.hidden = engine !== 'off';
+        syncGpuOptions(engine, gpuValueFor(engine, lastState));
+    }
+    // What the settings say "Unlimited" is: -1, with the number box out of the way rather than showing "-1".
+    function showUnlimited(on) {
+        const box = document.getElementById('maxTokensUnlimited');
+        const input = document.getElementById('maxTokens');
+        if (box) box.checked = !!on;
+        if (!input) return;
+        input.disabled = !!on;
+        if (on) input.value = '';
+    }
+    // Auto is a contextSize of 0; the box is out of the way and the note says what the machine would get.
+    function showContextAuto(on, note) {
+        const box = document.getElementById('contextAuto');
+        const input = document.getElementById('contextSize');
+        if (box) box.checked = !!on;
+        if (input) {
+            input.disabled = !!on;
+            if (on) input.value = '';
+        }
+        if (on && note) {
+            const el = document.getElementById('contextNote');
+            if (el) el.textContent = note;
+        }
+    }
+    function applyContextCeiling(state) {
+        const ceiling = Number(state.contextCeiling) > 0 ? Number(state.contextCeiling) : 262144;
+        const input = document.getElementById('contextSize');
+        if (input) {
+            input.max = String(ceiling);
+            input.title = 'The window, in tokens. 0 = size it to fit the answer budget. '
+                + 'This machine allows up to ' + ceiling.toLocaleString('en-US') + ' tokens.';
+        }
+        const note = document.getElementById('contextNote');
+        if (note && !document.getElementById('contextAuto')?.checked) {
+            note.textContent = 'Up to ' + ceiling.toLocaleString('en-US') + ' tokens on this machine'
+                + (Number(state.totalRamGb) > 0 ? ' (' + Math.round(Number(state.totalRamGb)) + ' GB RAM)' : '')
+                + ' — a larger window than that would not leave room for the weights.';
+        }
+    }
 
     window.addEventListener('message', (event) => {
         const msg = event.data;
         if (msg.type === 'state') {
             const s = msg.state || {};
+            lastState = s;
             setting('backend', s.backend);
             setting('endpoint', s.endpoint);
             setting('model', s.model);
             setting('showDiff', s.showDiff);
+            setContextUse(s.contextUse);
             // The tools switch, beside the assistant's own: it is shown as the setting's own position, and it is
             // what decides whether the request carries tool schemas at all (see ask()).
             setting('toolsOn', s.aiTools);
             setting('internetOn', s.aiInternet);
+            // Agent on: the model works in the project. Shown from the setting, and the Revert button beside the
+            // other actions appears only when the last turn left something to put back.
+            setting('agentOn', s.agentEdits);
+            const revert = document.getElementById('revertAgent');
+            if (revert) revert.hidden = !s.canRevert;
             // The switch: the checkbox shows the *setting*, and the label spells out what the position means,
             // because "off" here stops servers rather than merely pausing requests.
             setting('assistOn', s.assistantOn);
             setting('stopAtStartup', s.stopAtStartup);
             // The model's two numbers, and the reason they are on the form: a request the gate refuses is
-            // usually refused because of one of them.
-            setting('contextSize', s.contextSize);
-            setting('maxTokens', s.maxTokens);
+            // usually refused because of one of them. -1 is Unlimited, shown as a ticked box and no number.
+            const unlimited = Number(s.maxTokens) === -1;
+            setting('maxTokens', unlimited ? '' : s.maxTokens);
+            showUnlimited(unlimited);
+            setting('contextSize', s.contextSize === 0 ? '' : s.contextSize);
+            showContextAuto(Number(s.contextSize) === 0, s.autoContextText);
+            applyContextCeiling(s);
+            // One GPU row, two settings: show the one the chosen engine actually reads.
+            const engine = String(s.backend || 'off');
+            syncGpuOptions(engine, gpuValueFor(engine, s));
+            syncEngineFields();
             const switchLabel = document.getElementById('assistOnLabel');
             if (switchLabel) {
                 switchLabel.textContent = s.assistantOn
@@ -1439,7 +1796,9 @@ function html(webview: vscode.Webview): string {
                 model: s.model === undefined || s.model === null ? '' : String(s.model),
                 showDiff: !!s.showDiff,
                 contextSize: s.contextSize === undefined || s.contextSize === null ? '' : String(s.contextSize),
-                maxTokens: s.maxTokens === undefined || s.maxTokens === null ? '' : String(s.maxTokens)
+                maxTokens: s.maxTokens === undefined || s.maxTokens === null ? '' : String(s.maxTokens),
+                loadGpu: gpuValueFor('external', s),
+                gpuLayers: Number(s.gpuLayers) > 0 ? 999 : 0
             };
         } else if (msg.type === 'status') {
             document.getElementById('status').textContent = msg.text || '';
@@ -1471,6 +1830,8 @@ function html(webview: vscode.Webview): string {
             addTurn('tool', text, false);
         } else if (msg.type === 'token') {
             addTurn('assistant', msg.text, true);
+        } else if (msg.type === 'context') {
+            setContextUse(msg.use);
         } else if (msg.type === 'busy') {
             setBusy(msg.busy, msg.message);
         } else if (msg.type === 'error') {
@@ -1559,11 +1920,36 @@ function html(webview: vscode.Webview): string {
     document.getElementById('internetOn').addEventListener('change', (event) => {
         vscode.postMessage({ type: 'save', settings: { internetTools: event.target.checked } });
     });
+    // Agent mode: edit and build instead of describing. Saved like the other switches; the host's snapshot is
+    // the state, so a refused write puts the box back rather than promising something that is not on.
+    document.getElementById('agentOn').addEventListener('change', (event) => {
+        vscode.postMessage({ type: 'save', settings: { agentEdits: event.target.checked } });
+    });
+    document.getElementById('revertAgent').addEventListener('click', () =>
+        vscode.postMessage({ type: 'command', command: 'rustyPlatform.assistant.revertAgentEdit' }));
     document.getElementById('openEditorTab').addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'rustyPlatform.assistant.openEditor' }));
     document.querySelectorAll('input[name="assistMode"]').forEach((el) => {
         el.addEventListener('change', (e) => {
             vscode.postMessage({ type: 'setMode', mode: e.target.value });
         });
+    });
+    document.getElementById('backend').addEventListener('change', () => {
+        // The engine's fields change with the selection, immediately: Save is what commits the choice, but a
+        // form that keeps showing an endpoint for the bundled runtime is the thing this was asked to stop.
+        syncEngineFields();
+    });
+    document.getElementById('contextAuto').addEventListener('change', (event) => {
+        const input = document.getElementById('contextSize');
+        input.disabled = event.target.checked;
+        if (event.target.checked) input.value = '';
+        else if (!input.value.trim()) input.value = String(input.max || '');
+        // The note is the extension's (it knows the memory); it comes back with the next state.
+    });
+    document.getElementById('maxTokensUnlimited').addEventListener('change', (event) => {
+        const input = document.getElementById('maxTokens');
+        input.disabled = event.target.checked;
+        if (event.target.checked) input.value = '';
+        else if (!input.value.trim()) input.value = '8192';
     });
     document.getElementById('save').addEventListener('click', () => {
         // A number box that was emptied must not become 0. For contextSize 0 is meaningful — it means "size the
@@ -1575,13 +1961,38 @@ function html(webview: vscode.Webview): string {
             const value = Number(raw);
             return raw === '' || !Number.isFinite(value) ? fallback : value;
         };
+        const engine = document.getElementById('backend').value;
+        const gpu = document.getElementById('gpuOffload').value;
+        const autoContext = document.getElementById('contextAuto').checked;
+        const unlimited = document.getElementById('maxTokensUnlimited').checked;
+        const message = document.getElementById('settingsMessage');
+        if (message) {
+            message.hidden = true;
+            message.textContent = '';
+        }
+        // The input's max does not stop a typed number, so the ceiling is enforced here too — and said out
+        // loud rather than applied behind the user's back.
+        const ceiling = Number(document.getElementById('contextSize').max) || 0;
+        let contextSize = numberBox('contextSize', applied.contextSize);
+        if (!autoContext && ceiling > 0 && Number(contextSize) > ceiling) {
+            contextSize = ceiling;
+            if (message) {
+                message.hidden = false;
+                message.textContent = 'Context window capped at ' + ceiling.toLocaleString('en-US')
+                    + ' tokens — more than this machine can hold.';
+            }
+        }
         const now = {
-            backend: document.getElementById('backend').value,
+            backend: engine,
             endpoint: document.getElementById('endpoint').value,
             model: document.getElementById('model').value,
             showDiff: document.getElementById('showDiff').checked,
-            contextSize: numberBox('contextSize', applied.contextSize),
-            maxTokens: numberBox('maxTokens', applied.maxTokens)
+            contextSize: autoContext ? 0 : contextSize,
+            maxTokens: unlimited ? -1 : numberBox('maxTokens', applied.maxTokens),
+            // Only the engine that owns a setting writes it: the GPU row is loadGpu for llama.cpp and a layer
+            // count for the built-in runtime, and Save must never rewrite the other engine's value.
+            loadGpu: engine === 'external' ? gpu : applied.loadGpu,
+            gpuLayers: engine === 'bundled' ? (gpu === 'max' ? 999 : 0) : applied.gpuLayers
         };
         // Only the fields the user actually changed. Sending all of them would make a form that is showing
         // yesterday's endpoint overwrite the one a load just pinned.
@@ -1592,6 +2003,9 @@ function html(webview: vscode.Webview): string {
         vscode.postMessage({ type: 'save', settings });
     });
 
+    // Before the first state arrives the form is already in its off position, so the fields for a model are
+    // hidden rather than offered for a few hundred milliseconds and then taken away.
+    syncEngineFields();
     vscode.postMessage({ type: 'ready' });
 </script>
 </body>
@@ -1705,6 +2119,12 @@ export class AiChatViewProvider implements vscode.WebviewViewProvider {
                         await vscode.commands.executeCommand(message.command);
                     } catch (error) {
                         logError(error);
+                        // A button that fails silently is worse than one that is not there (2026-12-08: Revert
+                        // looked inert because the failure only reached the output channel).
+                        post({
+                            type: 'error',
+                            message: `${message.command} failed: ${error instanceof Error ? error.message : String(error)}`
+                        });
                     }
                 }
                 return;
@@ -1792,6 +2212,15 @@ export class AiChatViewProvider implements vscode.WebviewViewProvider {
  */
 let settingSpecs: { properties: Record<string, SettingSpec> } | undefined;
 
+/**
+ * Where the agent's edit sessions are recorded — `globalStorage/edit-sessions`.
+ *
+ * Global rather than per project: the snapshot is about *this machine's* last turn, and a window whose only
+ * project is a scratch folder still needs its undo. The paths inside a manifest are absolute, so reverting
+ * cannot be confused by two projects sharing an id.
+ */
+let agentEditRoot: vscode.Uri | undefined;
+
 /** What this extension contributes, or undefined when the manifest cannot be read. */
 function readSettingSpecs(context: vscode.ExtensionContext): { properties: Record<string, SettingSpec> } | undefined {
     const properties = (context.extension?.packageJSON as { contributes?: { configuration?: { properties?: Record<string, SettingSpec> } } })
@@ -1855,6 +2284,8 @@ function postSettingsOnce(): void {
 export function registerAiChatView(context: vscode.ExtensionContext): vscode.Disposable[] {
     // Read once, here, where the context is: the panel's Save needs to know what the manifest declares.
     settingSpecs = readSettingSpecs(context);
+    // ...and where the agent's undo records live. Not awaited: `mkdir -p` happens on the first write.
+    agentEditRoot = vscode.Uri.joinPath(context.globalStorageUri, 'edit-sessions');
     loadChats(context);
     const provider = new AiChatViewProvider();
     return [
@@ -1867,6 +2298,34 @@ export function registerAiChatView(context: vscode.ExtensionContext): vscode.Dis
         // The same view, with its settings section open — what the buttons that say "Open the AI settings" mean.
         vscode.commands.registerCommand('rustyPlatform.assistant.openSettings', async () => {
             await revealAssistantView(true);
+        }),
+        // **Revert**: put back every file the last agent turn changed, after saying which ones and why some are
+        // left alone (they were edited after the agent wrote them).
+        vscode.commands.registerCommand('rustyPlatform.assistant.revertAgentEdit', async () => {
+            if (!agentEditRoot) return;
+            const summary = await revertLastAgentEdit(agentEditRoot);
+            log(`assistant: ${summary}`);
+            void vscode.window.showInformationMessage(summary);
+            await refreshAiChat(true);
+        }),
+        // **Run the agent eval** — five tasks, one report. Opt-in and confirmed, because it really does edit the
+        // open project (each task is snapshotted and reverted afterwards).
+        vscode.commands.registerCommand('rustyPlatform.assistant.runAgentEval', async () => {
+            if (!agentEditRoot) return;
+            const pick = await vscode.window.showWarningMessage(
+                'Run the agent eval? The model will edit the open project five times, building in between. '
+                + 'Every task is snapshotted first and reverted afterwards, but a build takes minutes.',
+                { modal: true },
+                'Run it'
+            );
+            if (pick !== 'Run it') return;
+            const lines = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: 'Agent eval', cancellable: false },
+                async (progress) => await runAgentEval(agentEditRoot!, (message) => progress.report({ message }))
+            );
+            log(`assistant: agent eval\n${lines.join('\n')}`);
+            void vscode.window.showInformationMessage(lines.join('\n'), { modal: true });
+            await refreshAiChat(true);
         }),
         vscode.commands.registerCommand('rustyPlatform.assistant.setupModel', () => chooseLocalModel(context)),
         // The Hub: how a user says "my machine is bigger than the one this list was written for".

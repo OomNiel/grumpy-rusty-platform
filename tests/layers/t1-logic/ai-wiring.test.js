@@ -451,8 +451,8 @@ test('the line fix cannot answer with a function: prompt, budget and entry point
     // the way in is offered where the user actually got stuck — the chat's refusal.
     const editor = fs.readFileSync(path.join(repoRoot(), 'src/ai/editor.ts'), 'utf8');
     ok(editor.includes('const LINE_FIX_TOKENS = 200'), 'the budget is a number, not a hope');
-    ok(/maxTokens: Math\.min\(cfg\.maxTokens, LINE_FIX_TOKENS\), temperature: 0/.test(editor),
-        'and it is enforced, greedily, on the request itself');
+    ok(/maxTokens: cfg\.maxTokens > 0 \? Math\.min\(cfg\.maxTokens, LINE_FIX_TOKENS\) : LINE_FIX_TOKENS,/.test(editor),
+        'and it is enforced, greedily, on the request itself — with Unlimited capped too');
     ok(!/buildLineFixPrompt\(\{[\s\S]{0,400}?item:/.test(editor), 'the enclosing function is not sent at all');
     ok(editor.includes('firstErrorIn(target)'), 'a refused chat answer can be set aside for the compiled line');
     ok(editor.includes("const justLine = 'Fix just that line'"), 'offered by name in the refusal');
@@ -467,11 +467,13 @@ test('the one-line answer budget belongs to the line fix, not to the chat', () =
     const editor = fs.readFileSync(path.join(repoRoot(), 'src/ai/editor.ts'), 'utf8');
     const chat = fs.readFileSync(path.join(repoRoot(), 'src/ui/aiChatView.ts'), 'utf8');
     ok(!chat.includes('LINE_FIX_TOKENS'), 'the chat never sees the one-line budget');
-    ok(chat.includes('chatWithRescue(cfg, messages'), 'it sends the settings as they are');
+    // The chat now sends the *budgeted* transcript (`outgoing`), but the settings themselves — `maxTokens`
+    // included — travel unchanged: the 2026-12-09 change was to fit the window, not to cap the answer.
+    ok(/chatWithRescue\(cfg, (?:outgoing|messages)/.test(chat), 'it sends the settings as they are');
     // Exactly one request is built with the cap: the line fix. (`LINE_FIX_TOKENS` appears in its comment, its
     // constant and the one `maxTokens:` expression, nothing else.)
     ok((editor.match(/LINE_FIX_TOKENS/g) || []).length <= 5, 'and the constant is used in one place');
-    ok(!/maxTokens: Math\.min\(cfg\.maxTokens, LINE_FIX_TOKENS\)[\s\S]{0,2000}?export async function fixWithAI/.test(editor),
+    ok(!/maxTokens: cfg\.maxTokens > 0 \? Math\.min\(cfg\.maxTokens, LINE_FIX_TOKENS\)[\s\S]{0,2000}?export async function fixWithAI/.test(editor),
         'the function-level fix keeps the settings budget — it has to rewrite a function');
     // The rescue retry must keep the caller's shape: it re-reads settings for the address, but `maxTokens` and
     // `temperature` belong to the request. Without this a rescued line fix went out with 5120 tokens.
@@ -594,4 +596,15 @@ test('the panel script the extension ships is valid JavaScript', () => {
         fail('the panel script does not parse: ' + error.message + '\n' + String(error.stack).split('\n')[1]);
     }
     ok(script.includes('acquireVsCodeApi'), 'and it is the real script, not a placeholder');
+});
+
+test('an aborted turn stops at the tool loop and the repair round, not only at the stream', () => {
+    // Asked 2026-12-09: "add an Abort button ... so the user can abort the current session". It existed, but a
+    // repair round or a queued tool call could still write after the click. The signal is now checked at both.
+    const tools = sourceOf('src/ai/assistantTools.ts');
+    ok(/if \(opts\.signal\?\.aborted\) break;/.test(tools), 'the loop honours the abort between steps');
+    ok((tools.match(/if \(opts\.signal\?\.aborted\) break;/g) ?? []).length >= 2, 'including after the model stops');
+    const chat = sourceOf('src/ui/aiChatView.ts');
+    ok(chat.includes('id="abort"'), 'the button is next to Ask');
+    ok(chat.includes('abortable.abort()'), 'and it aborts the turn');
 });

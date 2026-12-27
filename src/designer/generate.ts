@@ -1032,8 +1032,9 @@ function batteryCurveRows(): string {
 /**
  * The generated Rust side: the markup's `include_gui!`, the budgets, and the plumbing `main.rs` drives.
  *
- * Two details are load-bearing. The node budget is the markup's own `NODE_COUNT` plus headroom, so adding
- * widgets in the designer can never overflow a hand-written number. And the first frame is a full render
+ * Two details are load-bearing. The node budget is the markup's own `NODE_COUNT` exactly -- every spare
+ * slot costs 1,086 B in the static cell *and* 1,086 B in the constructor's frame, so headroom is margin
+ * thrown away on a board whose main stack is only what RWDATA has left. And the first frame is a full render
  * while later frames are `render_dirty`: over a 24 MHz SPI link a full 480x320 repaint is a quarter of a
  * second, and honouring the damage rectangles is what makes dragging a finger affordable.
  */
@@ -1074,12 +1075,15 @@ export function emitUiRs(document: DesignerDocument, touch = true): string {
         '    /// carried one, and the instant it was told. `None` until then.\n' +
         '    #[allow(dead_code)]\n' +
         '    wall_base: Option<(Instant, Option<i64>, u32)>,\n';
-    const wallInit = '            wall_base: None,\n';
+    // The in-place constructor writes each field through a pointer instead of listing it in a `Self { … }`;
+    // the three optional fields need the same conditionals as their field consts above, or a
+    // single-view or clock-less design would not compile.
+    const wallWrite = '            core::ptr::addr_of_mut!((*design).wall_base).write(None);\n';
     const movementField = movement
         ? '    /// When the clocks were last advanced. `None` until the first frame sets it.\n' +
         '    last_tick: Option<Instant>,\n'
         : '';
-    const movementInit = movement ? '            last_tick: None,\n' : '';
+    const movementWrite = movement ? '            core::ptr::addr_of_mut!((*design).last_tick).write(None);\n' : '';
     // The extra sentence on `is_dirty` is there only in a design that has a movement: a project with
     // no clock generates exactly the file it generated before this existed.
     const isDirtyDoc = movement
@@ -1124,7 +1128,9 @@ export function emitUiRs(document: DesignerDocument, touch = true): string {
     const viewField = multiView
         ? '    /// The view on show. `show_view` is what changes it.\n    view: View,\n'
         : '';
-    const viewInit = multiView ? `            view: View::${viewEnumName(startViewId(document))},\n` : '';
+    const viewWrite = multiView
+        ? `            core::ptr::addr_of_mut!((*design).view).write(View::${viewEnumName(startViewId(document))});\n`
+        : '';
     // Hidden before the first frame, not after it: `new` builds the design, so this is the one moment a widget
     // of another view could paint itself. The ids are copied out of the widget struct as an array, which keeps
     // the borrow of `app.widgets` over before `gui` is borrowed mutably.
@@ -1172,8 +1178,9 @@ mod design {
 
 pub use design::${PINNED_SCREEN_ID}Widgets;
 
-/// Node budget: the markup's own widget count plus headroom, so the designer cannot outgrow a constant.
-pub const NODES: usize = design::${PINNED_SCREEN_ID}App::NODE_COUNT + 8;
+/// Node budget: the markup's own widget count, exactly. A spare slot is not free -- it is 1,086 B in
+/// DESIGNER_CELL (.bss, taken from the main task's stack) and 1,086 B in the constructor's frame.
+pub const NODES: usize = design::${PINNED_SCREEN_ID}App::NODE_COUNT;
 /// Whether the design draws a clock -- what decides whether the firmware keeps a time at all.
 pub const HAS_CLOCK: bool = ${designHasClock(document)};
 /// The ADC input the status bar's battery gauge reads, when the design named one.
@@ -1270,17 +1277,31 @@ ${widgetsField}${PINNED_SCREEN_ID}Widgets,
 ${wallField}${movementField}${viewField}}
 
 ${touch ? '' : '#[allow(dead_code)]\n'}impl Designer {
-    /// Builds the screen once, at the size the panel is actually drawn at.
-    pub fn new(width: u32, height: u32) -> Self {
+    /// Builds the screen straight into \`slot\` and hands back a reference to it.
+    ///
+    /// The design is tens of kilobytes -- a GuiContext of NODES-sized vectors plus the damage scratch.
+    /// A constructor that *returns* it costs the caller a second copy of that on the stack, and on the
+    /// ESP32 the main task's stack is only what RWDATA has left: at 29 widgets the two copies (72 KB)
+    /// no longer fitted in 56 KB and the board panicked in esp_hal::init ("stack pointer out of range")
+    /// before the backlight was on. Written through a pointer, only the GuiContext is on the stack.
+    pub fn new_in_place(
+        slot: &mut core::mem::MaybeUninit<Designer>,
+        width: u32,
+        height: u32,
+    ) -> &mut Designer {
         let mut gui = GuiContext::new(Rect::new(0, 0, width, height));
         let app = design::${PINNED_SCREEN_ID}App::build(&mut gui).expect("the design fits its node budget");
-${viewStartHide}        Self {
-            gui: RefCell::new(gui),
-            widgets: app.widgets,
-            down: false,
-            painted: false,
-            damage_scratch: [Rgb565::new(0, 0, 0); DAMAGE_SCRATCH],
-${wallInit}${movementInit}${viewInit}        }
+${viewStartHide}        // SAFETY: \`slot\` is borrowed for the returned reference's lifetime and every field is
+        // written exactly once below, before a reference to the Designer exists.
+        let design = slot.as_mut_ptr();
+        unsafe {
+            core::ptr::addr_of_mut!((*design).gui).write(RefCell::new(gui));
+            core::ptr::addr_of_mut!((*design).widgets).write(app.widgets);
+            core::ptr::addr_of_mut!((*design).down).write(false);
+            core::ptr::addr_of_mut!((*design).painted).write(false);
+            core::ptr::addr_of_mut!((*design).damage_scratch).write([Rgb565::new(0, 0, 0); DAMAGE_SCRATCH]);
+${wallWrite}${movementWrite}${viewWrite}            &mut *design
+        }
     }
 
     /// The design's own context, for an app that drives a widget itself.

@@ -163,6 +163,17 @@ pub(crate) struct StateTransition {
     pub(crate) elapsed_ms: u32,
 }
 
+/// Capacity for per-class and per-textarea-history vectors.
+///
+/// These are *not* per-widget budgets: `class_styles` holds one entry per
+/// distinct style class in use, and `textarea_undo`/`textarea_redo` hold a
+/// bounded edit history for the focused textarea. Capping them independently
+/// of `NODES` keeps the context's static footprint from growing with the
+/// widget count for data that does not scale with widgets. All mutation sites
+/// are capacity-checked (pushes fail with `WidgetsFull` or drop the oldest
+/// entry), so a smaller capacity is safe.
+const STYLE_SLOTS: usize = 8;
+
 /// A compact GUI context budget suitable for resource-constrained microcontrollers (e.g. Cortex-M0+).
 pub type SmallGuiContext<'a> = GuiContext<'a, 16, 8, 8>;
 
@@ -182,7 +193,7 @@ pub struct GuiContext<
     pub(crate) widgets: Vec<WidgetNode<'a>, NODES>,
     pub(crate) subscriptions: Vec<(WidgetId, UiEventFilter), NODES>,
     pub(crate) dispatch_policies: Vec<(WidgetId, WidgetDispatchPolicy), NODES>,
-    pub(crate) class_styles: Vec<(StyleClassId, WidgetStyle), NODES>,
+    pub(crate) class_styles: Vec<(StyleClassId, WidgetStyle), STYLE_SLOTS>,
     pub(crate) events: Vec<UiEvent, EVENTS>,
     pub(crate) dirty: DirtyTracker<DIRTY>,
     pub(crate) theme: Theme,
@@ -210,8 +221,8 @@ pub struct GuiContext<
     pub(crate) widget_key_policies: Vec<(WidgetId, WidgetKeyInputPolicy), NODES>,
     pub(crate) widget_key_bindings: Vec<(WidgetId, WidgetKeyBindings), NODES>,
     pub(crate) menu_contract: MenuContract,
-    pub(crate) textarea_undo: Vec<TextareaHistoryEntry, NODES>,
-    pub(crate) textarea_redo: Vec<TextareaHistoryEntry, NODES>,
+    pub(crate) textarea_undo: Vec<TextareaHistoryEntry, STYLE_SLOTS>,
+    pub(crate) textarea_redo: Vec<TextareaHistoryEntry, STYLE_SLOTS>,
     pub(crate) theme_transition_from: Option<Theme>,
     pub(crate) theme_transition_to: Option<Theme>,
     pub(crate) theme_transition_duration_ms: u32,

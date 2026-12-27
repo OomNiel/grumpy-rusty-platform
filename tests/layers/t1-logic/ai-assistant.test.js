@@ -79,8 +79,10 @@ test('numeric settings are clamped at both ends', () => {
         32, 262144, 999, 600, 16384, 1,
     ]);
     const low = normalizeAssistantConfig({ threads: -5, contextSize: 1, gpuLayers: -1, timeoutSeconds: 1, maxTokens: 1, temperature: -1 });
+    // `contextSize` floors at **0**, not 512: 0 is Auto since 2026-12-09 (see `promptBudget.autoContextFor`),
+    // and clamping it up to 512 would make the switch impossible to store. A value above the floor is kept.
     equal([low.threads, low.contextSize, low.gpuLayers, low.timeoutSeconds, low.maxTokens, low.temperature], [
-        0, 512, 0, 5, 64, 0,
+        0, 1, 0, 5, 64, 0,
     ]);
 });
 
@@ -282,6 +284,23 @@ test('promptRoom is what the window leaves after the answer and the slack', () =
     equal(promptRoom(1024, 4096), 0);
 });
 
+test('Unlimited (-1) means "no cap", not "a negative budget"', () => {
+    // Asked 2026-12-08: "Longest answer (exists but add an unlimited option)". The form stores it as -1, and
+    // every place that does arithmetic with the budget has to read it as "as much as the window has left"
+    // rather than as minus one token.
+    equal(normalizeAssistantConfig({ maxTokens: -1 }).maxTokens, -1, 'the sentinel survives normalisation');
+    equal(normalizeAssistantConfig({ maxTokens: '-1' }).maxTokens, -1, 'including from a JSON round-trip');
+    equal(normalizeAssistantConfig({ maxTokens: 1 }).maxTokens, 64, 'and every other value is still clamped');
+
+    // The whole window is available to the answer, so the prompt may take all of it bar the slack …
+    equal(promptRoom(8192, -1), 8128);
+    // … and the answer asks for what the prompt left, instead of the 64-token floor a negative cap would hit.
+    equal(answerBudget(-1, 8192, 2000), { maxTokens: 6128, reduced: false, room: 6128 });
+    equal(answerBudget(-1, 8192, 8000), { maxTokens: 128, reduced: false, room: 128 });
+    // An unset window is not grown to hold a budget that does not exist.
+    equal(contextForBudget(0, -1), 8192);
+});
+
 test('fitPromptParts reports an overflow when even the required parts do not fit', () => {
     const fit = fitPromptParts([{ name: 'required', text: 'x'.repeat(400), required: true }], 10);
     equal(fit.kept.length, 1);
@@ -359,7 +378,17 @@ test('a tool call cut off by the answer budget is recognised, and a finished one
     const stopped = describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: 5120, budgetHit: true });
     contains(stopped, '"write_file"', 'the developer is told which call');
     contains(stopped, 'nothing was written', 'that nothing happened on disk');
-    contains(stopped, '16384', 'and the largest budget the setting accepts');
+    contains(stopped, 'Unlimited', 'and the way past the cap the setting offers');
+    contains(
+        describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: -1, budgetHit: true }),
+        'room the context window had left',
+        'with no number to quote when the cap is Unlimited'
+    );
+    notContains(
+        describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: -1, budgetHit: true }),
+        '-1',
+        'and no "-1 tokens" reaching the developer'
+    );
     contains(
         describeIncompleteToolCallStop([{ name: 'write_file', arguments: cut }], { maxTokens: 5120, budgetHit: false }),
         'never came back as complete JSON',

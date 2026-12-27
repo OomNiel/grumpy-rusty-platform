@@ -42,6 +42,14 @@ import {
 } from './assistant';
 import { chatWithRescue } from './editor';
 import { log } from './log';
+import { inspectWrite } from './writeGuards';
+import {
+    AGENT_MAX_REPAIR_ROUNDS,
+    AGENT_MAX_STEPS,
+    BUILD_TOOL,
+    WRITE_TOOL,
+    repairPrompt
+} from './agentMode';
 import { fetchWebPage, formatSearchResults, formatWebPage, searchWeb } from './webSearch';
 
 /** The most bytes a single tool result may contribute to the transcript. */
@@ -299,9 +307,24 @@ async function listDirectory(dirPath: string): Promise<string> {
  * file or to fight shell quoting. Reading, concatenating and writing back would do the same thing with one more
  * failure mode, so the append is the filesystem's own.
  */
-async function writeFile(filePath: string, content: string, append: boolean): Promise<string> {
+async function writeFile(
+    filePath: string,
+    content: string,
+    append: boolean,
+    before?: (fsPath: string) => Promise<void>
+): Promise<string> {
     const fsPath = resolveWorkspacePath(filePath);
     if (!fsPath) throw new Error(`"${filePath}" is outside the open workspace, so I cannot write it.`);
+    // The guards, before anything is touched (2026-12-08: a 24-byte placeholder replaced a 24 KB generated file).
+    // The previous text is read here rather than only snapshotted, because the refusal has to be able to *say*
+    // what would have been lost — and a refusal is a failed tool result, not a crash: the model gets the rule it
+    // broke and the choice of writing the whole file or appending.
+    const existing = await fs.promises.readFile(fsPath, 'utf8').catch(() => undefined);
+    const refusal = inspectWrite({ path: filePath, before: existing, after: content, append });
+    if (refusal) throw new Error(refusal.message);
+    // The edit session's snapshot, taken *before* the first byte of this path changes in this turn. It is
+    // awaited, and a failure is fatal to the write: an edit nobody can undo is worse than a refused one.
+    if (before) await before(fsPath);
     const uri = vscode.Uri.file(fsPath);
     await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(fsPath)));
     if (append) {
@@ -368,8 +391,29 @@ async function buildTheProject(release: boolean, check: boolean, cwd?: string): 
     return buildReport(result, { label, maxBytes: MAX_RESULT_BYTES });
 }
 
+/**
+ * The host's own build, for agent mode's gate.
+ *
+ * Deliberately the same `cargo check` the model's `build_project` tool runs, with the same ESP environment:
+ * the difference is that this one is not the model's claim, it is the extension's check. Returns a compact
+ * report because it is fed back into a small model's window.
+ */
+export async function verifyProjectBuild(): Promise<{ ok: boolean; report: string }> {
+    try {
+        const folder = await projectFolder();
+        const result = await buildProject(folder, { mode: 'check', env: espEnv() });
+        return { ok: result.ok, report: buildReport(result, { label: 'cargo check (verified by the extension)', maxBytes: 6000 }) };
+    } catch (error) {
+        return { ok: false, report: `The build could not run: ${error instanceof Error ? error.message : String(error)}` };
+    }
+}
+
 /** Run one tool call the model asked for, and say what happened. */
-async function executeTool(call: ToolCall, allowWeb: boolean): Promise<ToolResult> {
+async function executeTool(
+    call: ToolCall,
+    allowWeb: boolean,
+    beforeWrite?: (fsPath: string) => Promise<void>
+): Promise<ToolResult> {
     let output = '';
     let ok = true;
     try {
@@ -384,7 +428,7 @@ async function executeTool(call: ToolCall, allowWeb: boolean): Promise<ToolResul
             }
             case 'write_file': {
                 const { path, content, append } = parseArgs<{ path: string; content: string; append?: boolean }>(call.arguments);
-                output = await writeFile(path, content, append === true);
+                output = await writeFile(path, content, append === true, beforeWrite);
                 break;
             }
             case 'list_directory': {
@@ -452,6 +496,18 @@ export async function chatWithTools(
         onTextToolCall?: TextToolCallNotice;
         /** Reported while a request is being rescued (starting a server, and so on). */
         onStep?: (message: string) => void;
+        /**
+         * Called before `write_file` changes a path — the edit session's snapshot (see `ai/editSession.ts`).
+         * Awaited, and a throw refuses the write: an edit that cannot be undone is not one to make.
+         */
+        beforeWrite?: (fsPath: string) => Promise<void>;
+        /**
+         * Agent mode's gate: the host's own build, run when the model finished editing without a passing build.
+         * Returning `ok: false` re-opens the turn with the report; `agentMode.repairPrompt` writes the message.
+         */
+        verifyBuild?: () => Promise<{ ok: boolean; report: string }>;
+        /** Reported before each repair round, so the panel can say "fixing what the compiler said (1/3)". */
+        onRepairRound?: (round: number, report: string) => void;
         signal?: AbortSignal;
     } = {}
 ): Promise<ChatOutcome> {
@@ -461,7 +517,18 @@ export async function chatWithTools(
     const tools = toolsFor(cfg);
     const allowWeb = cfg.internetTools === true;
     const offered = tools.map((tool) => tool.function.name);
-    for (let step = 0; step < MAX_STEPS; step += 1) {
+    // Agent mode's own arithmetic: what the turn did, so the host can insist on a build it can trust rather
+    // than believing the model's summary. `wrote` is what makes the verification applicable at all.
+    let wrote = false;
+    let builds = 0;
+    let lastBuildOk = false;
+    let repairRounds = 0;
+    let stoppedForRepairs = false;
+    const stepLimit = cfg.agentEdits ? AGENT_MAX_STEPS : MAX_STEPS;
+    for (let step = 0; step < stepLimit; step += 1) {
+        // The Abort button, honoured at the loop's own boundaries too: a repair round or a queued tool call must
+        // not keep working — and writing — after the developer stopped the turn (asked 2026-12-09).
+        if (opts.signal?.aborted) break;
         const outcome = await chatWithRescue(cfg, current, {
             onToken: opts.onToken,
             onProgress: opts.onProgress,
@@ -475,7 +542,29 @@ export async function chatWithTools(
         // object). Executing it is the difference between the feature working and the model being told no.
         const written = outcome.toolCalls?.length ? [] : parseTextToolCalls(outcome.text, offered);
         const calls = outcome.toolCalls?.length ? outcome.toolCalls : written;
-        if (!calls || calls.length === 0) return last;
+        if (!calls || calls.length === 0) {
+            // THE BUILD GATE (asked 2026-12-08). In agent mode the model does not get to *say* the change works:
+            // if it edited files and never got a passing build, the host builds — with the project's own
+            // toolchain — and hands the compiler's words back. A model's "this should compile" is not evidence;
+            // a `cargo check` is.
+            if (opts.signal?.aborted) break;
+            if (cfg.agentEdits && wrote && !lastBuildOk && opts.verifyBuild && repairRounds < AGENT_MAX_REPAIR_ROUNDS) {
+                repairRounds += 1;
+                const built = await opts.verifyBuild();
+                builds += 1;
+                lastBuildOk = built.ok;
+                opts.onRepairRound?.(repairRounds, built.report);
+                if (!built.ok) {
+                    if (repairRounds >= AGENT_MAX_REPAIR_ROUNDS) {
+                        stoppedForRepairs = true;
+                        break;
+                    }
+                    current.push({ role: 'user', content: repairPrompt(built.report, repairRounds) });
+                    continue;
+                }
+            }
+            return afterAgentTurn(last);
+        }
         // A call whose arguments never close cannot be executed: `JSON.parse` would fail and, worse, a write
         // would land half a file if the shape happened to parse. It is answered with what happened instead —
         // `finish_reason: "length"` says the answer budget is why (seen 2026-12-07: `write_file` for a whole
@@ -504,6 +593,7 @@ export async function chatWithTools(
             }))
         });
         for (const call of calls) {
+            if (opts.signal?.aborted) break;
             opts.onToolCall?.(call);
             if (incomplete.includes(call)) {
                 // The call is answered but not run: the model needs the result to be told what happened, and a
@@ -518,7 +608,12 @@ export async function chatWithTools(
                 current.push({ role: 'tool', content: `Tool error: ${result.output}`, tool_call_id: call.id });
                 continue;
             }
-            const result = await executeTool(call, allowWeb);
+            const result = await executeTool(call, allowWeb, opts.beforeWrite);
+            if (result.ok && call.name === WRITE_TOOL) wrote = true;
+            if (call.name === BUILD_TOOL) {
+                builds += 1;
+                lastBuildOk = result.ok;
+            }
             opts.onToolResult?.(result);
             current.push({
                 role: 'tool',
@@ -541,6 +636,19 @@ export async function chatWithTools(
         }
     }
     // The model kept asking for tools past the budget: say so rather than looping for ever.
-    last.text = (last.text ? `${last.text}\n\n` : '') + `(Tool use stopped: the model asked for more than ${MAX_STEPS} steps.)`;
-    return last;
+    if (!stoppedForRepairs) {
+        const steps = cfg.agentEdits ? AGENT_MAX_STEPS : MAX_STEPS;
+        last.text = (last.text ? `${last.text}\n\n` : '') + `(Tool use stopped: the model asked for more than ${steps} steps.)`;
+    }
+    return afterAgentTurn(last);
+
+    /** The last word of an agent turn, made honest about the build it did or did not get. */
+    function afterAgentTurn(outcome: ChatOutcome): ChatOutcome {
+        if (!cfg.agentEdits || !wrote) return outcome;
+        if (lastBuildOk) return outcome;
+        const note = builds === 0
+            ? '⚠ No build was run after these changes — the project is edited but unverified.'
+            : `⚠ The project still did not build after ${repairRounds} repair attempt(s). The compiler output is above.`;
+        return { ...outcome, text: outcome.text ? `${outcome.text}\n\n${note}` : note };
+    }
 }

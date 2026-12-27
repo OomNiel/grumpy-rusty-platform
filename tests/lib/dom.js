@@ -82,6 +82,8 @@ class Element {
         this.height = 0;
         this.id = '';
         this.context = undefined;
+        /** `data-…` attributes, as a real element exposes them. */
+        this.dataset = {};
     }
 
     get className() {
@@ -100,6 +102,11 @@ class Element {
         for (const node of nodes) {
             this.children.push(node);
         }
+    }
+
+    appendChild(node) {
+        this.children.push(node);
+        return node;
     }
 
     replaceChildren(...nodes) {
@@ -175,6 +182,8 @@ class Element {
 class Document {
     constructor() {
         this.byId = new Map();
+        /** Every element ever mounted, so a test's `[data-…]` selector has something to search. */
+        this.mounted = [];
         this.title = '';
         this.listeners = new Map();
     }
@@ -188,11 +197,28 @@ class Document {
         return this.byId.get(id) ?? null;
     }
 
+    /**
+     * The two selectors a webview shell uses here: `[data-engine]` (a settings block that belongs to one or
+     * more inference engines) and the assistant-mode radios. Anything else is empty rather than a guess.
+     */
+    querySelectorAll(selector) {
+        const dataAttribute = /^\[data-([a-z-]+)\]$/.exec(String(selector));
+        if (dataAttribute) {
+            const key = dataAttribute[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+            return this.mounted.filter((element) => element.dataset[key] !== undefined);
+        }
+        if (String(selector) === 'input[name="assistMode"]') {
+            return this.mounted.filter((element) => element.type === 'radio');
+        }
+        return [];
+    }
+
     /** Registers an element as present in the document, as the extension's HTML would. */
     mount(id) {
         const element = new Element('div');
         element.id = id;
         this.byId.set(id, element);
+        this.mounted.push(element);
         return element;
     }
 

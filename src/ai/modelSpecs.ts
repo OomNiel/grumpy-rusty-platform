@@ -339,6 +339,26 @@ export function recommendedContextFor(freeRamGb: number): number {
     return 4096;
 }
 
+/**
+ * The largest context window the settings form offers on a machine with this much memory.
+ *
+ * A window is paid for in RAM, not in tokens: the cache costs roughly a quarter of a megabyte per token for
+ * the models this ships for, so a 64 K window is several gigabytes before the weights are counted. The
+ * recommendation above is what the extension picks; this is the ceiling, four times that at every step, so
+ * a developer can choose more than the default without being offered a number this machine cannot load.
+ *
+ * Keyed on **total** memory rather than free memory on purpose: free memory moves with whatever else is
+ * running, and a field whose maximum shrinks while the panel is open would clamp a value nobody touched.
+ */
+export function contextCeilingFor(totalRamGb: number): number {
+    const total = Number.isFinite(totalRamGb) ? Math.max(0, totalRamGb) : 0;
+    if (total >= 96) return 262144;
+    if (total >= 48) return 131072;
+    if (total >= 24) return 65536;
+    if (total >= 12) return 32768;
+    return 16384;
+}
+
 /** How much room the context cache and the runtime need on top of the weights themselves. */
 export const CONTEXT_ALLOWANCE_GB = 2;
 

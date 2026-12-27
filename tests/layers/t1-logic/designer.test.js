@@ -2077,7 +2077,13 @@ test('a design with a status bar can set its label from code', () => {
     // A plain `&str`, copied by the crate: no lifetime for the app to fight, and no unsafe cast in the
     // generated file -- which is what a hand-written version of this method needed.
     contains(ui, 'pub fn set_status_bar_label(&self, label: &str) {', 'a borrowed line, not a static one');
-    notContains(ui, 'unsafe', 'and nothing unsafe in a generated file');
+    // The one `unsafe` a generated file may hold is the constructor's field writes into the static cell
+    // (new_in_place); the setter must not add a second one.
+    equal(
+        (ui.match(/unsafe/g) ?? []).length,
+        (emitUiRs(document(0, [])).match(/unsafe/g) ?? []).length,
+        'and the setter adds no unsafe of its own',
+    );
     // The handle is the generic one, which is what keeps a project written before this compiling: its
     // design.status_bar().set_battery(..) call is the same handle, not a second type.
     notContains(ui, 'StatusBarHandle', 'no second handle type, so an older main.rs still compiles');

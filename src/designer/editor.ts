@@ -59,6 +59,7 @@ import {
     type DesignerDocument,
 } from './model';
 import { loadDocument, missingAssets, planAssetImport, renderDesign } from './store';
+import { budgetProblems } from './budget';
 import { collectImageAssets, imageSourcesOf, type DesignerImageAsset } from './imageAssets';
 import { buildCppImages } from './lvglImages';
 import { parseBdfFont, type DesignFontPixels } from './bitmapFont';
@@ -1197,7 +1198,10 @@ class DesignerPanel {
             }
             return [];
         });
-        const problems = [...rendered.problems, ...assets, ...touch, ...sd];
+        // The budget warning is the same kind of report: the estimate is coarse and the real ceiling
+        // depends on the app's own statics, so a design that exceeds it is still the user's to keep.
+        const budget = budgetProblems(this.document, this.board);
+        const problems = [...rendered.problems, ...assets, ...touch, ...sd, ...budget];
 
         if (rendered.documentJson !== this.lastWritten) {
             await writeProjectFile(this.folder, DESIGNER_DOCUMENT_PATH, rendered.documentJson);

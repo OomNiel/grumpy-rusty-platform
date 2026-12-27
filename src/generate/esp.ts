@@ -1173,7 +1173,7 @@ function espSketch(board: EspBoardProfile, template: AppTemplate, choices: Board
 // The ESP-IDF bootloader expects an application descriptor in the image. Without it the
 // bootloader refuses to start the image, so this line is not decoration.
 esp_bootloader_esp_idf::esp_app_desc!();`,
-        statics: [display === undefined ? '' : espPanelStatics(touch !== undefined, hasBacklight(display))]
+        statics: [display === undefined ? '' : espPanelStatics(touch !== undefined, hasBacklight(display), template === 'designer')]
             .filter((text) => text !== '')
             .join('\n\n'),
         state: stateStruct(espStateDoc(template), fields),
@@ -1318,7 +1318,7 @@ pub const BACKLIGHT_DUTY_PCT: u8 = ${activeLow ? '100 - BACKLIGHT_PERCENT' : 'BA
 }
 
 /** The statics the panel's storage lives in, which is what lets it outlive `setup()`. */
-function espPanelStatics(shared: boolean, backlight: boolean): string {
+function espPanelStatics(shared: boolean, backlight: boolean, designer: boolean): string {
     const bus = shared
         ? `/// The shared SPI bus. A static rather than a local because the panel's device borrows it and the
 /// panel travels back to main() in the sketch's State.
@@ -1338,7 +1338,16 @@ static LEDC_CELL: static_cell::StaticCell<Ledc<'static>> = static_cell::StaticCe
 static BACKLIGHT_TIMER_CELL: static_cell::StaticCell<timer::Timer<'static, LowSpeed>> =
     static_cell::StaticCell::new();`
         : '';
-    return [bus, buffer, pwm].filter((text) => text !== '').join('\n\n');
+    // The design itself, for a Designer project: tens of kilobytes (a GuiContext of NODES-sized vectors
+    // plus the damage scratch). Inside State it would be copied through the stack at boot, and returned
+    // by value it doubles that frame -- on the ESP32 the main task's stack is only what RWDATA has left.
+    const design = designer
+        ? `/// The design, built once on the first calibrated frame and drawn on from then on. A static because a
+/// Designer is tens of kilobytes (a GuiContext of NODES-sized vectors): inside State it is copied
+/// through the stack at boot, and returned by value it doubles that frame.
+static DESIGNER_CELL: static_cell::StaticCell<ui::Designer> = static_cell::StaticCell::new();`
+        : '';
+    return [bus, buffer, pwm, design].filter((text) => text !== '').join('\n\n');
 }
 
 /** One phrase per template, used to say what the sketch is for in the generated docs. */
@@ -1893,14 +1902,18 @@ function espStateFields(
             touch !== undefined
                 ? {
                     name: 'screen',
-                    type: 'Option<ui::Designer>',
+                    type: "Option<&'static mut ui::Designer>",
+                    // The local is reassigned when the first calibrated frame builds the design, so
+                    // immutableLocals must leave its `mut` alone.
+                    mutableInSetup: true,
                     doc: 'The design, built on the first calibrated frame and driven by touch from then on.',
                 }
                 : {
                     name: 'screen',
-                    type: 'ui::Designer',
+                    type: "&'static mut ui::Designer",
                     // Built and painted in setup() on this board: there is no touch, so nothing in
-                    // the loop creates it -- it only asks whether it changed.
+                    // the loop creates it -- it only asks whether it changed. mutableInSetup stays
+                    // because new_in_place returns &mut, so `mut screen` is still needed.
                     mutableInSetup: true,
                     doc: 'The design. On a panel with no touchscreen this loop is the only thing that asks it whether anything changed.',
                 },
@@ -3676,7 +3689,7 @@ ${designer ? espClockSetupDecls(board) : `    // The console the toolchain talks
     // flash sector is for. Until they have, the panel shows the calibration screen.
     let mut calibrated = stored.is_some();${designer ? `
     // The design, built once on the first calibrated frame and driven by touch from then on.
-    let mut screen: Option<ui::Designer> = None;` : ''}
+    let mut screen: Option<&'static mut ui::Designer> = None;` : ''}
 
     //@loop
         if redraw_screen {
@@ -3719,12 +3732,17 @@ ${designer ? espClockSetupDecls(board) : `    // The console the toolchain talks
 ${designer ? `                // The design, painted instead of the diagnostic screen. DESIGNER is a const, so the
                 // diagnostic branch below it is folded away in a Designer project and compiled out.
                 if DESIGNER {
-                    let design = screen.get_or_insert_with(|| {
-                        // Built once, on the first calibrated frame, and logged: when this project is flashed
-                        // the log is what says whether the design exists at all, since a design that fails to
-                        // build panics and a design that draws says nothing on its own.
-                        ui::Designer::new(width_i as u32, height_i as u32)
-                    });
+                    // Built once, on the first calibrated frame, and logged: when this project is flashed
+                    // the log is what says whether the design exists at all, since a design that fails to
+                    // build panics and a design that draws says nothing on its own.
+                    if screen.is_none() {
+                        screen = Some(ui::Designer::new_in_place(
+                            DESIGNER_CELL.uninit(),
+                            width_i as u32,
+                            height_i as u32,
+                        ));
+                    }
+                    let design = screen.as_deref_mut().expect("the design was just built");
                     display.clear(Rgb565::BLACK).expect("panel write failed");
                     // Timed, because "the panel feels slow" needs a number before a change to it can be
                     // judged. This is the *full* paint -- build, clear and every widget -- and it happens
@@ -4487,7 +4505,7 @@ function espDesignerDisplayBody(display: EspDisplay, board: EspBoardProfile): st
     } else {
         (width as u32, height as u32)
     };
-    let mut screen = ui::Designer::new(width_i, height_i);
+    let mut screen = ui::Designer::new_in_place(DESIGNER_CELL.uninit(), width_i, height_i);
     display.clear(Rgb565::BLACK).expect("panel write failed");
     // Timed, like the diagnostics screen and for the same reason: the number is what turns "the panel is
     // slow" into something a change can be compared against. The shapes draw in rows -- one canvas call

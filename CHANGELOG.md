@@ -11,10 +11,115 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
-## [0.19.34] - 2026-12-07
+## [0.19.40] - 2026-12-27
+
+### Fixed
+
+- **A Designer project no longer crashes the ESP32 at boot** (found on the ESP32-035, 2026-12-09). The generated
+  `Designer::new` returned the design by value, which materialised a ~38 KB `Designer` in `setup()`'s stack slot;
+  with the `GuiContext` local inside it the main task's frame doubled to ~72 KB against the ~57 KB the ESP32 main
+  stack has, and `esp_hal::init` panicked with "stack pointer out of range" before `setup()` ran. The constructor
+  is now `Designer::new_in_place(slot, width, height)`: it builds the design through a pointer into a
+  `static_cell::StaticCell` (`DESIGNER_CELL` on ESP, `DESIGN_CELL` on the Pico) and hands back a
+  `&'static mut` reference, so the frame holds only the `GuiContext`. The node budget also lost its `+ 8`
+  headroom — a spare slot costs 1,086 B in the static cell and 1,086 B in the frame — so `NODES` is now the
+  markup's `NODE_COUNT` exactly. Projects generated before this keep their old `main.rs` (it is never rewritten);
+  regenerating the project picks up the fix.
 
 ### Added
 
+- **Three guards so a new project cannot regress** (PlatformFix.md §6, 2026-12-09). The boot crash was a
+  constructor that returned 38 KB by value; these three keep the fix from being undone by a growing design, a
+  new template, or a crate change.
+  - **Budget guard** (`src/designer/budget.ts`): a pure function that estimates the design's `.bss` footprint
+    (570 B per node, 7,030 B fixed, plus the damage-scratch buffers) and warns in the Designer when the estimate
+    exceeds the board's stack budget minus an 8 KB safety margin. The warning is non-blocking and names the
+    per-board stack source (196,608 B on ESP32 classic, 342,784 B on ESP32-S3).
+  - **Measured e2e guard** (`tests/layers/t4-e2e/build.test.js`): the e2e matrix now builds one Designer project
+    (Pico, the only board that fits today's toolchain) and asserts the two numbers of the verification recipe on
+    the linked ELF: the design lives in `.bss` (the `DESIGN_CELL` symbol's size matches the budget estimate) and
+    the main task's frame leaves at least 8 KB of stack. This is the only check that sees real `.bss`/`.data`;
+    it is opt-in like the rest of t4.
+  - **Crate cap** (`crates/embedded-gui/src/context/types.rs`): the per-class style vectors and the textarea
+    undo/redo history are capped at 8 slots each (`STYLE_SLOTS`), not one per node. A 29-widget design no longer
+    carries 29 × 516 B of unused style slots; the cap is 8 × 516 B = 4,128 B fixed, and every mutation site
+    already checked capacity and dropped the oldest entry.
+
+## [0.19.39] - 2026-12-09
+
+### Added
+
+- **A live context gauge beside "Console only"** (asked 2026-12-09). A thin bar and a percentage show how much of
+  the window the current conversation occupies: it moves when a turn starts (the planned prompt plus the answer
+  room, against the window the server actually has) and again on every progress tick, using the server's own
+  prompt-token count when it reports one. Green below 70 %, amber from 70 %, red from 90 % — where the next long
+  turn starts leaving earlier messages out — with a tooltip that gives the numbers (`19,471 of 60,160 tokens,
+  32%`) rather than only a colour. The reading survives a panel reopen, and the gauge stays hidden until there is
+  something to report.
+
+### Changed
+
+- **Context window gained an *Auto* tick box** (0.19.38): half of the machine's available memory at ~96 KiB of
+  cache per token, capped by that machine's ceiling, and used both for the prompt budget and for a server this
+  extension starts.
+
+## [0.19.38] - 2026-12-09
+
+### Added
+
+- **Context window has an *Auto* tick box** (asked 2026-12-09: "automatically provide the agent with the required
+  context space, up to the max allowed by free RAM"). Auto is stored as `contextSize: 0`: half of this machine's
+  *available* memory at about 96 KiB of cache per token, clamped to that machine's ceiling (65 536 on 28 GB), and
+  the note under the field names the number it picked. The same value is handed to a llama-server this extension
+  starts, so "Auto" is not only a prompt-budget decision. `0` now survives normalisation instead of being clamped
+  to 512.
+
+### Fixed
+
+- **Abort stops the whole agent turn.** The button was already beside *Ask*, but a repair round or a queued tool
+  call could still run — and write — after it was pressed. The signal is now checked between tool calls, between
+  steps, and before each verification build.
+
+## [0.19.37] - 2026-12-09
+
+### Fixed
+
+- **A request is fitted to the window the server actually has** (`src/ai/promptBudget.ts`). On 2026-12-09 the
+  chat sent 19 471 tokens to a server started with `-c 16384` and llama.cpp refused it
+  (`exceed_context_size_error`) — the panel said 60 000 because the setting is what the extension *asks for*
+  when it starts a runtime, and a server that is already running keeps its own `--ctx-size`. The window is now
+  the smaller of the setting and the running server's `/props` `n_ctx`; a real disagreement is said once, with
+  the `--ctx-size` line that fixes it, and a rounding (`-c 60000` served as 60 160) is not a disagreement.
+- **The transcript is measured before it is sent.** Past the budget, the system message and the *first* user turn
+  are kept and the newest turns are added until it fits; the middle is left out and the transcript says how many
+  messages were not sent. A long conversation now shortens its prompt instead of being refused by the server.
+- **Starting the extension's own llama-server honours the Context window setting** (`contextSize`), not only the
+  Load button's hidden `loadContextLength`. A `-c` set in Model & settings therefore reaches the process.
+
+## [0.19.36] - 2026-12-08
+
+### Fixed
+
+- **`write_file` refuses three ways to lose a file** (`src/ai/writeGuards.ts`). On 2026-12-08 an agent turn wrote
+  the literal text `<MODIFIED_UI_RS_CONTENT>` into a 24 087-byte Designer-generated `src/ui.rs`: a 24-byte
+  placeholder over a real file. The write is now refused, as a failed tool result that names the rule and the way
+  forward, when the content is a placeholder, when a file over 2 KB would be replaced by under a tenth of itself
+  (the "fragment" case rule 5 describes), or when the file says it is generated.
+- **"revert" typed into the chat is handled by the extension**, not recited to the model. The same turn ended with
+  the developer typing *revert* and being told the model could not revert changes it had not been told about — the
+  snapshot is the extension's, so the word now restores the last agent turn and says what it did.
+- **The Revert button sits beside Ask/Abort/Fix** instead of inside the collapsed settings block, and a command
+  that fails now says so in the panel rather than only in the output channel.
+
+### Added
+
+- **Fourteen generic agent rules** (`src/ai/agentRules.ts`) travel in every agent turn: plan the files you will
+  touch, read before writing, never rewrite a generated file, keep declarations you did not change, never replace
+  a big file with a fragment, trust the project's dependency versions over memory, say what you do not know,
+  never fabricate data, build after each step, fix the first error only, never call a turn done without a passing
+  build, report only what you observed, no code blocks unless asked, finish in five lines. The project's house
+  rules are appended after them and win; the count, the ids and the ~370-token budget are asserted, so the list
+  cannot grow into text models stop reading.
 - **Every conversation is kept in the project it was had in, permanently.** A chat was one entry in a single
   machine-wide `ai-chats.json` under the extension's storage, and the store kept only the newest **50 across
   all projects** — so a busy project could push another project's history out, and reinstalling VS Code or
@@ -38,6 +143,54 @@ _Nothing yet._
 - **A chat id cannot name a path outside `chats/`.** Ids are generated, but the id in a file is a string from
   disk: it is reduced to a plain file name before it is read or removed, so a hand-edited `../../main.rs` is a
   file name in `chats/`, not a deletion elsewhere.
+
+## [0.19.35] - 2026-12-08
+
+### Added
+
+- **Agent on** — a switch beside **Internet on** that makes the model work *in* the project instead of describing
+  work for it. Asked 2026-12-08 after a real session: the model answered a weather-panel request with a 200-line
+  example, then answered "implement this code into the project" with three bullet points. The tools were there;
+  the prompt asked for an essay. With **Agent on** the prompt says: read the file you are about to change, write
+  it with `write_file`, do not paste code into the reply, plan in at most six steps, and build after each step.
+- **The build is verified by the extension, not by the model's word.** When an agent turn edited files and never
+  got a passing build, the host runs `cargo check` with the project's own toolchain and hands the compiler's
+  output back — up to three repair rounds. The last word of a turn that still does not build says so in one line.
+- **Revert** — every file an agent turn writes is snapshotted *before* its first byte changes, into
+  `globalStorage/edit-sessions`. The **Revert** button (and *Rusty AI: Revert the Agent's Last Edit*) restores
+  exactly those files, deletes the ones the agent created, and **leaves alone** any file edited after the agent
+  wrote it. The record is on disk, so a reload does not lose the undo.
+- **API notes** (`.rusty/api-notes.md`, git-ignored): for the three crates whose API actually bites (`esp-hal`,
+  `esp-radio`/`esp-rtos`, `embassy-net`, `mipidsi`…), the project's own `Cargo.toml` versions are read and their
+  docs.rs pages are trimmed into a ~3 KB prompt section — refreshed when the dependency list changes, and only
+  with **Internet on**. This is the knowledge counterpart to the build loop: the 2026-12-08 answer carried esp-hal
+  0.16 code inside a project whose own prompt said `esp-hal = "~1.2.2"`.
+- **Agent eval** (*Rusty AI: Run the Agent Eval (5 tasks)…*): five fixed tasks, narrow to wide — one function, a
+  new module, a build repair, a Designer change, the weather feature that failed — run against whatever model the
+  settings point at. Each task is snapshotted and reverted afterwards; the report says which checks failed, so
+  "which model is good enough" becomes a measurement rather than an impression.
+
+## [0.19.34] - 2026-12-07
+
+### Added
+
+- **GPU Offload in the AI Assist sidebar's *Model & settings*** — Auto (decide from the model and this
+  machine), Off (CPU only) or Maximum (all layers). The one row writes the setting the chosen engine reads:
+  `loadGpu` for llama.cpp, the runtime's own layer count for the built-in one, so the two never disagree.
+- **Unlimited answers.** **Longest answer** gained an *Unlimited* tick box, stored as `maxTokens: -1`: the
+  request then leaves `max_tokens` out and only the context window caps the answer. Every place that does
+  arithmetic with the budget (the answer/prompt split, the one-line fix, the tool-call messages, the model
+  test) reads it as "whatever the window has left" rather than as a negative number.
+
+### Changed
+
+- **The settings form shows one engine's settings at a time.** **Backend** is now **Select Inference engine**,
+  and **A server I run (OpenAI-compatible)** is now **llama.cpp**. Endpoint and model id are hidden for the
+  extension's own runtime (it fills both in itself) and every model setting is hidden for **Off**, which says
+  so instead of leaving an empty block.
+- **The context window cannot be set above what this machine can hold.** The ceiling is worked out from total
+  memory (four times the recommended window at every step — 16 K on an 8 GB machine up to 256 K on 96 GB) and
+  is enforced in the form; a typed value above it is clamped and the clamp is said out loud.
 
 ## [0.19.33] - 2026-12-07
 

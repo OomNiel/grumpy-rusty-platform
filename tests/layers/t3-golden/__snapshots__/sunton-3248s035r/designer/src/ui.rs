@@ -23,8 +23,9 @@ mod design {
 
 pub use design::RustyPanelWidgets;
 
-/// Node budget: the markup's own widget count plus headroom, so the designer cannot outgrow a constant.
-pub const NODES: usize = design::RustyPanelApp::NODE_COUNT + 8;
+/// Node budget: the markup's own widget count, exactly. A spare slot is not free -- it is 1,086 B in
+/// DESIGNER_CELL (.bss, taken from the main task's stack) and 1,086 B in the constructor's frame.
+pub const NODES: usize = design::RustyPanelApp::NODE_COUNT;
 /// Whether the design draws a clock -- what decides whether the firmware keeps a time at all.
 pub const HAS_CLOCK: bool = false;
 /// The ADC input the status bar's battery gauge reads, when the design named one.
@@ -222,17 +223,31 @@ pub struct Designer {
 }
 
 impl Designer {
-    /// Builds the screen once, at the size the panel is actually drawn at.
-    pub fn new(width: u32, height: u32) -> Self {
+    /// Builds the screen straight into `slot` and hands back a reference to it.
+    ///
+    /// The design is tens of kilobytes -- a GuiContext of NODES-sized vectors plus the damage scratch.
+    /// A constructor that *returns* it costs the caller a second copy of that on the stack, and on the
+    /// ESP32 the main task's stack is only what RWDATA has left: at 29 widgets the two copies (72 KB)
+    /// no longer fitted in 56 KB and the board panicked in esp_hal::init ("stack pointer out of range")
+    /// before the backlight was on. Written through a pointer, only the GuiContext is on the stack.
+    pub fn new_in_place(
+        slot: &mut core::mem::MaybeUninit<Designer>,
+        width: u32,
+        height: u32,
+    ) -> &mut Designer {
         let mut gui = GuiContext::new(Rect::new(0, 0, width, height));
         let app = design::RustyPanelApp::build(&mut gui).expect("the design fits its node budget");
-        Self {
-            gui: RefCell::new(gui),
-            widgets: app.widgets,
-            down: false,
-            painted: false,
-            damage_scratch: [Rgb565::new(0, 0, 0); DAMAGE_SCRATCH],
-            wall_base: None,
+        // SAFETY: `slot` is borrowed for the returned reference's lifetime and every field is
+        // written exactly once below, before a reference to the Designer exists.
+        let design = slot.as_mut_ptr();
+        unsafe {
+            core::ptr::addr_of_mut!((*design).gui).write(RefCell::new(gui));
+            core::ptr::addr_of_mut!((*design).widgets).write(app.widgets);
+            core::ptr::addr_of_mut!((*design).down).write(false);
+            core::ptr::addr_of_mut!((*design).painted).write(false);
+            core::ptr::addr_of_mut!((*design).damage_scratch).write([Rgb565::new(0, 0, 0); DAMAGE_SCRATCH]);
+            core::ptr::addr_of_mut!((*design).wall_base).write(None);
+            &mut *design
         }
     }
 

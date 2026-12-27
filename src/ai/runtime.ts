@@ -1077,6 +1077,6 @@ export function bundledStatusLines(cfg: AssistantConfig): string[] {
     const running = server?.current();
     lines.push(running ? `Server: running on port ${running.port}` : 'Server: stopped (starts with the next request)');
     const threads = cfg.threads > 0 ? cfg.threads : defaultThreads(os.cpus().length);
-    lines.push(`Generation: ${threads} thread(s), ${cfg.maxTokens} tokens max, ${cfg.timeoutSeconds} s budget`);
+    lines.push(`Generation: ${threads} thread(s), ${cfg.maxTokens > 0 ? `${cfg.maxTokens} tokens max` : 'no answer cap (unlimited)'}, ${cfg.timeoutSeconds} s budget`);
     return lines;
 }

@@ -579,7 +579,8 @@ export async function proveItWorks(): Promise<ProofResult> {
         // the maximum — only ever when an empty answer is explained by thinking. Never guess otherwise.
         let raised: number | undefined;
         for (const budget of [8192, 16384]) {
-            if (outcome.text.trim() || !outcome.reasoning || budget <= start || budget <= (raised ?? 0)) break;
+            // `start <= 0` is Unlimited: it already asked for everything, so a smaller cap cannot help.
+            if (start <= 0 || outcome.text.trim() || !outcome.reasoning || budget <= start || budget <= (raised ?? 0)) break;
             log(`The test request produced no answer but ${outcome.reasoning.length} characters of thinking `
                 + `— retrying with maxTokens = ${budget}.`);
             raised = budget;
@@ -605,7 +606,8 @@ export async function proveItWorks(): Promise<ProofResult> {
             };
         }
         // It answered — but if it thinks, keep the budget at the floor so real methods are not cut off.
-        if (thinkingChars > 0 && start < 8192) {
+        // `start > 0` because Unlimited is not a budget to raise, and lowering it here would take it away.
+        if (thinkingChars > 0 && start > 0 && start < 8192) {
             await cfg.update('maxTokens', 8192, vscode.ConfigurationTarget.Global);
             raised = 8192;
         }

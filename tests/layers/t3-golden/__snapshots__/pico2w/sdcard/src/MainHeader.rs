@@ -12,6 +12,7 @@ pub use embassy_time::{Duration, Timer};
 pub use embedded_graphics::draw_target::DrawTarget;
 pub use embedded_graphics::pixelcolor::Rgb565;
 pub use embedded_graphics::prelude::*;
+pub use static_cell::StaticCell;
 use panic_probe as _;
 use defmt_rtt as _;
 

@@ -30,6 +30,7 @@ import * as os from 'os';
 // The window the bundled runtime is started with by default — the number `contextForBudget` grows when the
 // answer budget needs more room.
 import { DEFAULT_CONTEXT_SIZE, sidecarBackend, type SidecarBackend } from './modelSpecs';
+import { AUTO_CONTEXT } from './promptBudget';
 
 /** How the assistant gets its model. `bundled` = the extension builds and runs its own local server. */
 export type AssistantBackend = 'off' | 'external' | 'bundled';
@@ -99,6 +100,14 @@ export interface AssistantConfig {
      * address of a page fetched) leaves it. The chat panel's **Internet on** switch is this setting.
      */
     internetTools: boolean;
+    /**
+     * Whether the model *works in* the project instead of describing work for the developer (asked 2026-12-08).
+     *
+     * Off by default, and only meaningful with `tools` on — the guidance it adds is "make the change, build it,
+     * fix it", which needs the tools to be possible at all. The chat panel's **Agent on** switch is this setting;
+     * the prompt it selects lives in `agentMode.ts`.
+     */
+    agentEdits: boolean;
 }
 
 /** Raw settings as they come out of the manifest (every field possibly undefined/wrong-typed). */
@@ -119,10 +128,20 @@ export interface RawAssistantSettings {
     showDiff?: unknown;
     tools?: unknown;
     internetTools?: unknown;
+    agentEdits?: unknown;
 }
 
 /** LM Studio's default port — the most likely local server, and what the docs point at. */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:1234/v1';
+
+/**
+ * The `maxTokens` value that means "no answer cap" — the form's **Unlimited**.
+ *
+ * The request then leaves `max_tokens` out rather than sending a number, which is the one spelling every
+ * OpenAI-compatible server reads as "keep going"; `-1` is llama.cpp's own `n_predict` convention, so a value
+ * copied between the two means the same thing. The context window is still the real limit.
+ */
+export const MAX_TOKENS_UNLIMITED = -1;
 
 /** A method longer than this is refused: it will not fit the budget of a small local model. */
 export const MAX_METHOD_LINES = 120;
@@ -202,13 +221,19 @@ export function normalizeAssistantConfig(raw: RawAssistantSettings): AssistantCo
         model: typeof raw.model === 'string' ? raw.model.trim() : '',
         modelPath: typeof raw.modelPath === 'string' ? raw.modelPath.trim() : '',
         threads: num(raw.threads, 0, 0, 32),
-        contextSize: num(raw.contextSize, 4096, 512, 262144),
+        // `0` is Auto (see `promptBudget.autoContextFor`): as much as this machine's free memory allows. It has
+        // to survive normalisation, so the floor is 0 rather than 512.
+        contextSize: num(raw.contextSize, 4096, AUTO_CONTEXT, 262144),
         gpuLayers: num(raw.gpuLayers, 0, 0, 999),
         // The default is the CPU build: a missing or misspelt setting must never turn into a GPU request
         // nobody made, and the CPU build is the one that needs nothing beyond cmake and a C++ compiler.
         bundledBackend: sidecarBackend(raw.bundledBackend ?? 'cpu'),
         timeoutSeconds: num(raw.timeoutSeconds, 60, 5, 600),
-        maxTokens: num(raw.maxTokens, 8192, 64, 16384),
+        // `-1` is the form's "Unlimited", and it must survive normalisation: the numbered cap is clamped as
+        // before, but the one value that means "no cap" would otherwise be clamped up to 64 tokens.
+        maxTokens: Number(raw.maxTokens) === MAX_TOKENS_UNLIMITED
+            ? MAX_TOKENS_UNLIMITED
+            : num(raw.maxTokens, 8192, 64, 16384),
         temperature: num(raw.temperature, 0.2, 0, 1),
         // Only an explicit `false` turns the diff off: a missing setting, or anything unreadable, keeps
         // the safe default (review before writing).
@@ -221,7 +246,10 @@ export function normalizeAssistantConfig(raw: RawAssistantSettings): AssistantCo
         // Off unless it is explicitly switched on. The local tools are a capability over files this machine
         // already holds; a web search sends the model's query to a search engine and the page address to that
         // site, so it is opt-in and shown as its own **Internet on** switch.
-        internetTools: raw.internetTools === true
+        internetTools: raw.internetTools === true,
+        // Also opt-in, and also only an explicit `true`: an agent that edits and builds is the most consequential
+        // thing this feature can do, so a missing or unreadable setting must not turn it on.
+        agentEdits: raw.agentEdits === true
     };
 }
 
@@ -972,7 +1000,10 @@ export async function chatDetailed(
                 model: cfg.model || undefined,
                 messages,
                 temperature: cfg.temperature,
-                max_tokens: cfg.maxTokens,
+                // Unlimited is the *absence* of the field: `max_tokens: -1` is read differently by different
+                // servers, while omitting it is the one spelling they all understand as "until the window
+                // is full".
+                ...(cfg.maxTokens > 0 ? { max_tokens: cfg.maxTokens } : {}),
                 stream: true,
                 // Offer the tools the model may ask for, when the caller supplied any. A server that does not
                 // know the field ignores it.
@@ -1267,7 +1298,7 @@ export function describeEmptyAnswer(answer: string, diag: EmptyAnswerDiagnostics
             const spentAll = diag.finishReason === 'length';
             return `This model thinks before it answers: it wrote ${thinking} characters of reasoning${tokens} `
                 + `${spentAll ? 'and then ran out of budget before writing any code' : 'but no code'}. `
-                + `Raise "rustyPlatform.assistant.maxTokens" (it goes up to 16384), `
+                + `Raise "rustyPlatform.assistant.maxTokens" (it goes up to 16384, or choose Unlimited), `
                 + `or choose a coder model that answers directly.${spentAll ? squeeze : ''}`;
         }
         if (diag.finishReason === 'length') {
@@ -1322,14 +1353,16 @@ export function describeIncompleteToolCall(
 ): string {
     const received = tokensFor(call.arguments.length);
     const why = opts.budgetHit
-        ? `The request allowed ${opts.maxTokens} tokens, so the answer budget ran out while the call was being `
-            + 'written.'
+        ? (opts.maxTokens > 0
+            ? `The request allowed ${opts.maxTokens} tokens, so the answer budget ran out while the call was being `
+                + 'written.'
+            : 'The answer ran into the room the context window had left while the call was being written.')
         : 'The JSON it sent stops part-way through.';
     const what = opts.budgetHit
         ? 'Do not resend the same call unchanged — it would be cut at the same place. Write less in one call: '
             + 'call `write_file` with the first part of the file, then call it again with `append: true` for the '
             + 'rest, or write a smaller version of it. If it cannot be shortened, tell the developer to raise '
-            + '"rustyPlatform.assistant.maxTokens" (its largest value is 16384).'
+            + '"rustyPlatform.assistant.maxTokens" (or choose Unlimited).'
         : 'Call the tool again with the whole argument, written as one complete JSON object.';
     return `Not run: the arguments for "${call.name}" are incomplete — ${call.arguments.length} characters `
         + `(~${received} tokens) arrived and the JSON never closes. ${why} ${what}`;
@@ -1347,9 +1380,12 @@ export function describeIncompleteToolCallStop(
         return `The model's ${names} call never came back as complete JSON (${arrival}), so it was not run and `
             + 'nothing was written. Ask again, or use a model that emits native tool calls.';
     }
-    return `The model's ${names} call was larger than its ${opts.maxTokens}-token answer budget: ${arrival} `
+    const allowance = opts.maxTokens > 0
+        ? `its ${opts.maxTokens}-token answer budget`
+        : 'the room the context window had left';
+    return `The model's ${names} call was larger than ${allowance}: ${arrival} `
         + 'mid-JSON, so the call was not run and nothing was written. Raise '
-        + '"rustyPlatform.assistant.maxTokens" (the largest it accepts is 16384), or ask for a smaller file.';}
+        + '"rustyPlatform.assistant.maxTokens" (or choose Unlimited), or ask for a smaller file.';}
 
 /**
  * The bounded error an unreadable tool call produces.
@@ -1466,7 +1502,10 @@ export function answerBudget(
     // 64 tokens of slack for the template and the stop marker, and a floor so a huge prompt still gets a
     // usable (if short) answer instead of a refusal: the model can always say "that does not fit".
     const room = Math.max(64, Math.floor(contextSize - promptTokens - 64));
-    return { maxTokens: Math.max(64, Math.min(maxTokens, room)), reduced: maxTokens > room, room };
+    // "Unlimited" asks for whatever the window has left: passing -1 on would be read as a negative budget
+    // (or as 0) by a server, and the answer would be the shortest one possible — the opposite of the ask.
+    const asked = maxTokens > 0 ? maxTokens : room;
+    return { maxTokens: Math.max(64, Math.min(asked, room)), reduced: asked > room, room };
 }
 
 /**
@@ -1479,6 +1518,8 @@ export function answerBudget(
 export function contextForBudget(requestedContext: number, maxTokens: number): number {
     const asked = Math.round(Number(requestedContext) || 0);
     if (asked > 0) return asked;
+    // Unlimited asks for no particular budget, so there is nothing to grow the window for.
+    if (maxTokens <= 0) return DEFAULT_CONTEXT_SIZE;
     return Math.max(DEFAULT_CONTEXT_SIZE, Math.round(maxTokens) + 2048);
 }
 
@@ -1526,7 +1567,10 @@ const PROMPT_SLACK_TOKENS = 64;
 
 /** How much of the window is left for the prompt once the answer has its share. */
 export function promptRoom(contextSize: number, maxTokens: number): number {
-    return Math.max(0, Math.floor(contextSize - maxTokens - PROMPT_SLACK_TOKENS));
+    // Unlimited reserves nothing beyond the slack: the answer then takes whatever the prompt leaves
+    // (`answerBudget`), so the prompt may use the whole window.
+    const answer = maxTokens > 0 ? maxTokens : 0;
+    return Math.max(0, Math.floor(contextSize - answer - PROMPT_SLACK_TOKENS));
 }
 
 /** One part of a prompt, so it can be left out when the window is full. */

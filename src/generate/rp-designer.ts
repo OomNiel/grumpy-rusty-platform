@@ -171,6 +171,7 @@ pub use embassy_time::{Duration, Timer};
 pub use embedded_graphics::draw_target::DrawTarget;
 pub use embedded_graphics::pixelcolor::Rgb565;
 pub use embedded_graphics::prelude::*;
+pub use static_cell::StaticCell;
 use panic_probe as _;
 use defmt_rtt as _;
 
@@ -202,7 +203,7 @@ const panelFields: StateField[] = [
 
 /** The designer keeps the design as well as the hardware, so its example names that. */
 const designerFields: StateField[] = [
-    { name: 'design', type: 'ui::Designer', doc: 'The design, and the state a finger moves through it.' },
+    { name: 'design', type: "&'static mut ui::Designer", doc: 'The design, and the state a finger moves through it.' },
     { name: 'hardware', type: 'panel::Hardware', doc: 'The panel, its touch controller and the card.' },
 ];
 
@@ -351,12 +352,19 @@ ${netMod}
 mod main_header;
 use main_header::*;
 ${touch ? CORNER_HOLD : ''}
-${stateDoc('the design and the panel it is drawn on')}pub struct State {
+${stateDoc('the design and the panel it is drawn on')}
+/// The design, built once by setup() and drawn on from then on. A static because a Designer is tens of
+/// kilobytes: by value it is copied through the stack in setup(), and returned by value it doubles that.
+static DESIGN_CELL: StaticCell<ui::Designer> = StaticCell::new();
+
+pub struct State {
     /// The panel, its touch controller and the card, brought up by \`panel::init\`.
     hardware: panel::Hardware,
 
     /// The design -- the markup compiled from src/ui.kdl, and the state a finger moves through it.
-    design: ui::Designer,
+    /// A reference into DESIGN_CELL: the design itself is tens of kilobytes and must not travel
+    /// through the stack.
+    design: &'static mut ui::Designer,
 }
 
 /// One-time initialisation -- the Arduino setup().
@@ -389,7 +397,8 @@ ${touch ? `    // A board that has never been calibrated asks for its four corne
 ` : ''}
     // The drawing area is the panel's turned size, not its native one: mipidsi swaps the two itself for
     // a vertical rotation, so the design has to be laid out against what it will actually paint.
-    let mut design = ui::Designer::new(
+    let mut design = ui::Designer::new_in_place(
+        DESIGN_CELL.uninit(),
         panel::DRAW_WIDTH as u32,
         panel::DRAW_HEIGHT as u32,
     );

@@ -426,8 +426,12 @@ test('the view the board starts on is a flag, not the first tab', () => {
     equal(startViewId(marked.document), 'settings', 'the flag decides');
     equal(viewsOf(marked.document)[0].id, 'main', 'and the tab order is untouched');
 
-    // The generated code follows the flag: the enum field starts on it, and the other view is what is hidden.
-    equal(emitUiRs(marked.document).includes('view: View::Settings,'), true, 'new() starts on it');
+    // The generated code follows the flag: the design starts on it, and the other view is what is hidden.
+    contains(
+        emitUiRs(marked.document),
+        '(*design).view).write(View::Settings)',
+        'new_in_place() starts on it',
+    );
     contains(emitUiRs(marked.document), 'for id in [app.widgets.title]', 'and hides the view that is not on show');
 
     // Setting it back moves the flag rather than adding one.

@@ -1,6 +1,6 @@
 # User Manual — Grumpy's Rusty Platform for VS Code
 
-Version 0.19.3 · Extension ID `grumpy.grumpy-rusty-platform`
+Version 0.19.40 · Extension ID `grumpy.grumpy-rusty-platform`
 
 This manual covers every feature of the extension. For the AI assist in depth, see also `AI_ASSIST.md`.
 
@@ -51,7 +51,7 @@ git clone https://github.com/OomNiel/grumpy-rusty-platform.git
 cd grumpy-rusty-platform
 npm install && npm run compile
 npx vsce package
-code --install-extension grumpy-rusty-platform-0.19.3.vsix
+code --install-extension grumpy-rusty-platform-0.19.40.vsix
 ```
 
 Requirements: VS Code ≥ 1.90.0, Rust toolchain (installed via the extension if missing), Node.js for building.
@@ -198,7 +198,7 @@ probe-rs firmware can be updated via **Update Debug Probe Firmware…**. USB per
 
 ## 10. WYSIWYG Designer
 
-Open via **Open Designer** (or project view when `designerProject` is set). Designs `designer/panel.ui.json` and generates markup for `include_gui!`.
+Open via **Open Designer** (or project view when `designerProject` is set). Designs `designer/panel.ui.json` and generates markup for `include_gui!`. The generated design is built in a static cell (`Designer::new_in_place`) rather than on the stack — a by-value `Designer` is tens of kilobytes and doubled the ESP32's main-task frame until it crashed at boot (see NOTES §192).
 
 ### 10.1 Layout of the designer window
 
@@ -373,7 +373,8 @@ Curated catalog + sparse index integration. Commands: **Add Dependency…**, **S
 Optional, fully local, privacy-first. See `AI_ASSIST.md` for full details.
 
 Summary:
-- Two backends: **A server I run** (external OpenAI-compatible) or **The extension's own runtime** (bundled, builds llama.cpp).
+- Two inference engines: **llama.cpp** (external OpenAI-compatible) or **The extension's own runtime** (bundled, builds llama.cpp); the engine's own settings are the only ones the form shows.
+- **Agent on**: the model edits the project and builds it (with up to three repair rounds) instead of describing the change; **Revert** puts the last turn back, leaving files you edited afterwards alone.
 - Models: your own llama-server (extension offers to download prebuilt server + 27B model), any Hugging Face `.gguf`, or bundled runtime/LM Studio.
 - Two modes in panel: Full Assist and Rust Assist (`//~ keyword`) — the same mode in a `.cpp`/`.ino` file, with C++ and LVGL examples. See §6a.
 - The chat reads the **selection** (numbered, with a marked window), the **Problems pane** (errors first, deduplicated) and the **Debug Console** of a `probe-rs` session (output, `[stopped]`, `[exited]`). **Console only** sends just the console.
@@ -437,11 +438,12 @@ Nothing leaves your machine. No API keys.
 | `llamaServerService` | "" | systemd unit name |
 | `llamaServerStartTarget` | unit | unit/process |
 | `timeoutSeconds` | 60 | Idle timeout |
-| `maxTokens` | 8192 | Max answer tokens (64–16384) |
+| `maxTokens` | 8192 | Max answer tokens (64–16384, or -1 for unlimited) |
 | `temperature` | 0.2 | Sampling temp |
 | `showDiff` | true | Review diff before apply |
 | `tools` | true | Tools on: file-system, terminal and build access for the model |
 | `internetTools` | false | Internet on: `web_search` and `fetch_web_page` for datasheets, pinouts and library docs |
+| `agentEdits` | false | Agent on: edit the project and build it; snapshot + Revert per turn |
 | `verifyAfterApply` | true | Offer cargo check after apply |
 | `conventions` | [] | House rules |
 | `ignoreHostCheck` | false | Run despite host check |

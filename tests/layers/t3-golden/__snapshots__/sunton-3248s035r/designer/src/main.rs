@@ -54,6 +54,11 @@ static LEDC_CELL: static_cell::StaticCell<Ledc<'static>> = static_cell::StaticCe
 static BACKLIGHT_TIMER_CELL: static_cell::StaticCell<timer::Timer<'static, LowSpeed>> =
     static_cell::StaticCell::new();
 
+/// The design, built once on the first calibrated frame and drawn on from then on. A static because a
+/// Designer is tens of kilobytes (a GuiContext of NODES-sized vectors): inside State it is copied
+/// through the stack at boot, and returned by value it doubles that frame.
+static DESIGNER_CELL: static_cell::StaticCell<ui::Designer> = static_cell::StaticCell::new();
+
 /// Every value this sketch keeps: the design and the panel it is drawn on, created once by setup() and used by
 /// the loop in main().
 pub struct State {
@@ -182,7 +187,7 @@ pub struct State {
     console_len: usize,
 
     /// The design, built on the first calibrated frame and driven by touch from then on.
-    screen: Option<ui::Designer>,
+    screen: Option<&'static mut ui::Designer>,
 
     /// The local date and time the toolchain sent, and whether the design has
     wall_clock: Option<(u16, u8, u8, u8, u8, u8)>,
@@ -510,7 +515,7 @@ pub async fn setup(spawner: Spawner) -> State {
     // flash sector is for. Until they have, the panel shows the calibration screen.
     let calibrated = stored.is_some();
     // The design, built once on the first calibrated frame and driven by touch from then on.
-    let screen: Option<ui::Designer> = None;
+    let mut screen: Option<&'static mut ui::Designer> = None;
     State {
         display,
         backlight,
@@ -612,12 +617,17 @@ async fn main(spawner: Spawner) -> ! {
                 // The design, painted instead of the diagnostic screen. DESIGNER is a const, so the
                 // diagnostic branch below it is folded away in a Designer project and compiled out.
                 if DESIGNER {
-                    let design = state.screen.get_or_insert_with(|| {
-                        // Built once, on the first calibrated frame, and logged: when this project is flashed
-                        // the log is what says whether the design exists at all, since a design that fails to
-                        // build panics and a design that draws says nothing on its own.
-                        ui::Designer::new(state.width_i as u32, state.height_i as u32)
-                    });
+                    // Built once, on the first calibrated frame, and logged: when this project is flashed
+                    // the log is what says whether the design exists at all, since a design that fails to
+                    // build panics and a design that draws says nothing on its own.
+                    if state.screen.is_none() {
+                        state.screen = Some(ui::Designer::new_in_place(
+                            DESIGNER_CELL.uninit(),
+                            state.width_i as u32,
+                            state.height_i as u32,
+                        ));
+                    }
+                    let design = state.screen.as_deref_mut().expect("the design was just built");
                     state.display.clear(Rgb565::BLACK).expect("panel write failed");
                     // Timed, because "the panel feels slow" needs a number before a change to it can be
                     // judged. This is the *full* paint -- build, clear and every widget -- and it happens

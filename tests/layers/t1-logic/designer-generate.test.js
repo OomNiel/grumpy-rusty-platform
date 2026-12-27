@@ -86,8 +86,10 @@ test('the generated Rust is the barrel: markup, budgets, plumbing and the dispat
 
     contains(rust, `embedded_gui::include_gui!("${DESIGNER_FILES.markup}")`, 'it compiles the markup');
     contains(rust, UI_MARKER, 'and is marked as generated');
-    contains(rust, `design::${PINNED_SCREEN_ID}App::NODE_COUNT + 8`, 'the node budget follows the markup');
-    contains(rust, 'pub fn new(width: u32, height: u32)', 'the constructor takes the drawn size');
+    contains(rust, `design::${PINNED_SCREEN_ID}App::NODE_COUNT`, 'the node budget follows the markup');
+    notContains(rust, 'NODE_COUNT + 8', 'and carries no headroom: every spare node costs stack margin');
+    contains(rust, 'pub fn new_in_place(', 'the constructor writes through a pointer');
+    notContains(rust, 'pub fn new(', 'and there is no by-value constructor to double the frame');
     contains(rust, 'pub fn pointer(&mut self, x: i32, y: i32, down: bool)', 'the pointer entry point');
     contains(rust, 'InputEvent::Pointer', 'which sends the crate\'s own input event');
     contains(rust, 'PointerState::Moved', 'and moves, so a slider can follow a finger');

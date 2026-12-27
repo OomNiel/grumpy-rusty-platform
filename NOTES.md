@@ -3846,7 +3846,7 @@ design:
 `src/main.rs` is untouched after the wizard writes it, which keeps the promise made in §75: it calls
 `ui::Designer`, and everything that changes arrives through the files above.
 
-The generated API is small on purpose -- `Designer::new`, `pointer`, `pump`, `is_dirty`, `render`, `repaint` --
+The generated API is small on purpose -- `Designer::new_in_place`, `pointer`, `pump`, `is_dirty`, `render`, `repaint` --
 and `render` paints the first frame whole and every frame after it with `render_dirty`. That is not a
 micro-optimisation: a full 480x320 repaint over the panel's 24 MHz SPI link is on the order of a quarter of a
 second, so honouring the damage rectangles is what makes a finger-drag usable at all.
@@ -9214,3 +9214,78 @@ Verified: t1 1395 passed, `tsc` clean, the truncated-call and append paths exerc
 `chatWithTools` loop with a stubbed server, the migration run against the user's real `ai-chats.json` (2 chats
 for `ESP32-035-WeatherClock` moved into `chats/`), and `cargo check` of the ESP32 project before/after the
 designer fix.
+
+### 192. The Designer boot crash: a constructor that returned 38 KB by value (0.19.40, 2026-12-09)
+
+**The crash.** A Designer project generated for the ESP32-035 died in `esp_hal::init` with "stack pointer out
+of range" before `setup()` ran — the backlight never came on, nothing was ever painted. The main task's stack is
+what RWDATA leaves after `.data` and `.bss`: 57,304 B on this board. The generated `Designer::new` returned the
+design **by value**, so `setup()` materialised a ~38 KB `Designer` in its frame slot, and the `GuiContext` local
+inside the constructor was a second copy: 71,920 B of frame at 29 widgets, against 57 KB of stack. The fix
+(PlatformFix.md, verified line by line against the source before touching it) is to build the design **in
+place**: `Designer::new_in_place(slot: &mut core::mem::MaybeUninit<Designer>, width, height) -> &mut Designer`
+writes each field through `core::ptr::addr_of_mut!` into a `static_cell::StaticCell` and returns a reference to
+it. The frame now holds only the `GuiContext` plus the two damage-scratch buffers (~38 KB fixed, and the
+GuiContext part scales with the design, not doubled).
+
+**Where the cell lives.** ESP projects: `static DESIGNER_CELL: static_cell::StaticCell<ui::Designer>` next to
+the LEDC and backlight cells; the `State` field becomes `&'static mut ui::Designer` (no touch) or
+`Option<&'static mut ui::Designer>` (touch, built on the first calibrated frame — the `get_or_insert_with`
+closure is gone, an `if screen.is_none()` replaces it, and the field needs `mutableInSetup` or
+`immutableLocals` strips the `mut` the first-frame build needs). Pico projects: the same shape with
+`DESIGN_CELL` and `State::design`. The touch local's `mut` was caught by the golden diff, not by t1 — the
+generated code was right, the assertion was wrong, and both were fixed.
+
+**The headroom went too.** `NODES` was `NODE_COUNT + 8`; a spare slot is not free — it is 1,086 B in the static
+cell (.bss, taken from the same stack budget) and 1,086 B in the constructor's frame. `NODES` is now
+`NODE_COUNT` exactly; the spare is one slot, 1,086 B in the cell plus 1,086 B of frame margin.
+
+**Decisions (Grumpy).** `new` is deleted outright, not kept with `#[allow(dead_code)]` — a by-value constructor
+that crashes the board when called is a trap, not a compatibility shim. Scope is the core fix only: the budget
+guard (§6.2 of the doc), the e2e guard (§6.3) and the crate change (§6.4) are follow-ups. No migration tooling
+for old projects: `src/main.rs` is never rewritten after the wizard, so an old project keeps its old `main.rs`
+and only a regenerated project picks up the fix.
+
+Verified: `tsc` clean, t1 1326 passed, full suite 1440 passed, the 26 golden hunks read by hand (7 designer
+projects' `main.rs`/`ui.rs`, plus the shared `panelHeader` gaining `pub use static_cell::StaticCell;` in the
+display and sdcard headers — `static_cell` is a dependency of every panel project, and a `pub use` warns of
+nothing). On-board verification (frame ≈ 38 KB, boots and paints) is the hardware step.
+
+### 193. The three guards: a budget estimate, a measured ELF, and a crate cap (0.19.40, 2026-12-09)
+
+**The budget guard** (`src/designer/budget.ts`). The boot crash was a design that grew past the stack's budget;
+the guard is a pure function that estimates the design's `.bss` footprint and warns in the Designer when the
+estimate exceeds the board's stack budget minus an 8 KB safety margin. The estimate is 570 B per node (528 B
+`WidgetNode` + 42 B small) plus 7,030 B fixed (2,902 B measured at N = 29 pre-cap, plus 8 slots × 516 B for the
+capped style/undo/redo vectors) plus the damage-scratch buffers (`min(4096, max(256, canvas.width × 4)) × 2`).
+The warning is non-blocking and names the per-board stack source: 196,608 B on ESP32 classic, 342,784 B on
+ESP32-S3. The doc's ceiling formula (`(stack0 − 8 KB − 2 · scratch − 2,902) / (2 · 1,086)` widgets) assumes
+`stack0 ≈ 95.7 KB` for the weather-clock build; the guard is a loose ceiling, not the measured check.
+
+**The measured e2e guard** (`tests/layers/t4-e2e/build.test.js`). The e2e matrix now builds one Designer project
+(Pico, the only board that fits today's toolchain — the ESP side needs the xtensa toolchain) and asserts the two
+numbers of the verification recipe on the linked ELF: the design lives in `.bss` (the `DESIGN_CELL` symbol's size
+matches the budget estimate within a factor of 2) and the main task's frame leaves at least 8 KB of stack. The
+stack is `_stack_start − __ebss` (cortex-m-rt's symbols); the frame is the largest `r13+N` CFA in the FDE
+covering the main embassy task poll function. This is the only check that sees real `.bss`/`.data`; it is opt-in
+like the rest of t4. The Pico's 264 KB RAM gives a 256 KB stack, so the 8 KB margin is trivially met — the guard
+is the shape check (the design is in a static, the frame is small), not the margin.
+
+**The crate cap** (`crates/embedded-gui/src/context/types.rs`). The per-class style vectors and the textarea
+undo/redo history were sized `NODES` (one slot per widget); a 29-widget design carried 29 × 516 B of unused
+style slots. They are now capped at 8 slots each (`STYLE_SLOTS`), a fixed 4,128 B. Every mutation site already
+checked capacity and dropped the oldest entry (`push_textarea_undo`/`redo` in `mutators.rs`, the style map in
+`core_impl.rs`), so the cap is a pure size reduction with no behaviour change. Verified: `cargo check` host and
+thumbv6m (the feature set generated projects use), `cargo clippy --all-targets` (no new warnings), `cargo test`
+in the crate.
+
+**Decisions (Grumpy).** The budget guard's warning condition is the doc's literal reading (`estimate + 8 KB >
+stack budget`), documented as a loose ceiling; the e2e guard is the measured check. The crate cap is 8 slots,
+not a smaller number — 8 is enough for a realistic design (a few classes, a few undo steps) and keeps the fixed
+cost under 5 KB. The e2e guard measures the main task's frame, not `new_in_place`'s (which may be inlined in a
+debug build); the doc's recipe measures the main task poll function, and that is what the guard checks.
+
+Verified: `tsc` clean, t1 1335 passed (9 new budget tests), full suite 1449 passed, the e2e Designer build
+compiles and the ELF assertions pass (the design is in `.bss`, the frame leaves 8 KB of stack). The 5 pre-existing
+simulator fixture failures (`"stb": "text_color" is not a property of a status bar`) are unrelated to these
+changes.

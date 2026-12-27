@@ -3,7 +3,7 @@
     "displayName": "Grumpy's Rusty Platform for VS Code",
     "description": "PlatformIO-style embedded development for RP2040/RP2350 (Raspberry Pi Pico) and ESP32/ESP32-S3 boards in Rust (Embassy, esp-hal, probe-rs, espflash).",
     "icon": "resources/grumpy.png",
-    "version": "0.19.34",
+    "version": "0.19.40",
     "publisher": "grumpy",
     "license": "MIT OR Apache-2.0",
     "repository": {
@@ -349,6 +349,17 @@
                 "title": "Back Up Project",
                 "category": "Rusty Platform",
                 "icon": "$(archive)"
+            },
+            {
+                "command": "rustyPlatform.assistant.revertAgentEdit",
+                "title": "Revert the Agent's Last Edit",
+                "category": "Rusty AI",
+                "icon": "$(discard)"
+            },
+            {
+                "command": "rustyPlatform.assistant.runAgentEval",
+                "title": "Run the Agent Eval (5 tasks)…",
+                "category": "Rusty AI"
             }
         ],
         "viewsContainers": {
@@ -623,9 +634,9 @@
                 "rustyPlatform.assistant.contextSize": {
                     "type": "number",
                     "default": 4096,
-                    "minimum": 512,
+                    "minimum": 0,
                     "maximum": 262144,
-                    "markdownDescription": "Context window handed to the bundled runtime. `0` grows it to hold the answer budget (`maxTokens`) plus 2048 tokens."
+                    "markdownDescription": "Context window, in tokens. `0` is **Auto**: half of this machine's free memory at about 96 KiB of cache per token, capped at what the machine is allowed (`contextCeilingFor`). A running llama-server keeps the `--ctx-size` it was started with, so the chat fits requests to the smaller of this value and the server's own `/props` window."
                 },
                 "rustyPlatform.assistant.gpuLayers": {
                     "type": "number",
@@ -710,9 +721,9 @@
                 "rustyPlatform.assistant.maxTokens": {
                     "type": "number",
                     "default": 8192,
-                    "minimum": 64,
+                    "minimum": -1,
                     "maximum": 16384,
-                    "markdownDescription": "The longest answer the model may write. Thinking models spend this budget before writing any code, which is the usual reason a raise is needed."
+                    "markdownDescription": "The longest answer the model may write. Thinking models spend this budget before writing any code, which is the usual reason a raise is needed. `-1` means **Unlimited** — the request leaves `max_tokens` out and the context window is the only limit."
                 },
                 "rustyPlatform.assistant.temperature": {
                     "type": "number",
@@ -753,6 +764,11 @@
                     "type": "boolean",
                     "default": false,
                     "markdownDescription": "Run the local AI assist even when this machine looks too small for it. Set by the *Use it anyway* button in the hardware warning."
+                },
+                "rustyPlatform.assistant.agentEdits": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "**Agent on**: the model works *in* the project — it reads the files it changes, writes them with `write_file`, then builds and fixes what the compiler reported. Every file it touches is snapshotted first, so **Revert** puts the last turn back (files you edited afterwards are left alone). Needs `tools` on; the guidance lives in `ai/agentMode.ts`."
                 }
             }
         }

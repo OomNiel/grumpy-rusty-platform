@@ -17,3 +17,8 @@ sidecar/**/.backend
 **/.cargo-home/**
 **/target/**
 webview/**
+
+# Extracted .vsix artifact directories and packaged .vsix files are build by-products,
+# not part of the extension: they must never be swept into a package.
+grumpy-rusty-platform-*/**
+*.vsix

@@ -952,7 +952,10 @@ export async function saveAiSettings(input: PanelAiRequest): Promise<void> {
     if (input.conventions !== undefined) {
         await cfg.update('conventions', parseConventionsText(input.conventions), target);
     }
-    await cfg.update('maxTokens', Math.min(16384, Math.max(64, Math.round(input.maxTokens) || 8192)), target);
+    // `-1` is the chat form's "Unlimited" and passes through; every other value is clamped as before.
+    await cfg.update('maxTokens', input.maxTokens === -1
+        ? -1
+        : Math.min(16384, Math.max(64, Math.round(input.maxTokens) || 8192)), target);
     await cfg.update('timeoutSeconds', Math.min(600, Math.max(5, Math.round(input.timeoutSeconds) || 60)), target);
     await cfg.update('loadContextLength', Math.max(0, Math.round(input.contextLength) || 0), target);
     await cfg.update('loadGpu', /^(auto|off|max|0\.\d+)$/.test(input.gpu) ? input.gpu : 'auto', target);

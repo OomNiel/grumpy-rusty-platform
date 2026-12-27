@@ -1115,6 +1115,31 @@ test('a Designer project keeps the time in the RTC and asks a host when it has n
     notContains(blinky, 'Rtc::new', 'a periodic-task project does not open the RTC');
 });
 
+test('a Designer project builds the design in a static cell, never on the stack', () => {
+    // The by-value constructor materialised a ~38 KB Designer in setup()'s frame slot, and with the
+    // GuiContext local inside it the main task frame doubled past the 57 KB the ESP32 main stack has:
+    // esp_hal::init panicked "stack pointer out of range" before setup() ran. The design is now built
+    // in place, through a pointer into a static cell, and the frame holds only the GuiContext.
+    for (const id of ESP_IDS) {
+        const files = filesFor(espBoard(id), 'designer');
+        const main = files.get('src/main.rs');
+        contains(main, 'static DESIGNER_CELL: static_cell::StaticCell<ui::Designer>', `${id}: the cell is a static`);
+        contains(main, 'ui::Designer::new_in_place(', `${id}: the design is built in place`);
+        contains(main, 'DESIGNER_CELL.uninit()', `${id}: through the static cell`);
+        notContains(main, 'ui::Designer::new(', `${id}: no by-value constructor call survives`);
+        notContains(main, 'get_or_insert_with', `${id}: and the first frame does not build through a closure`);
+    }
+
+    // The touch board keeps the design behind an Option until the first calibrated frame; the no-touch
+    // board builds it directly in setup().
+    const cyd = filesFor(espBoard('sunton-3248s035r'), 'designer').get('src/main.rs');
+    contains(cyd, "let mut screen: Option<&'static mut ui::Designer> = None;", 'the CYD holds the design as an Option');
+    contains(cyd, 'screen.as_deref_mut()', 'and borrows it mutably once built');
+    const tqt = filesFor(espBoard('lilygo-tqt'), 'designer').get('src/main.rs');
+    contains(tqt, "let mut screen = ui::Designer::new_in_place(DESIGNER_CELL.uninit()", 'the T-QT builds it directly');
+    notContains(tqt, 'Option<&\'static mut ui::Designer>', 'and has no Option to unwrap');
+});
+
 test('the T-QT newer panel is also bonded one pixel into the controller RAM', () => {
     // Reported on the bench 2026-10-24, after the colours were right: a complete row of noise pixels down the
     // right edge and the bottom edge. A full-display clear to red did not reach them, so they are not merely

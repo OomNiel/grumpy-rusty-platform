@@ -3,6 +3,9 @@ out/
 dist/
 *.vsix
 
+# Extracted .vsix artifact directories (build by-products from unpacking a package).
+grumpy-rusty-platform-*/
+
 # test runner scratch output
 tests/out/
 

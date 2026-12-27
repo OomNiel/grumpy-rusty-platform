@@ -152,7 +152,7 @@ test('a build with no touch controller carries none of the driver', () => {
 test('the calibration is asked for on the first run, before the design is drawn', () => {
     const main = project('pico2w', 'designer').get('src/main.rs');
     const calibrateAt = main.indexOf('panel::calibrate(&mut hardware).await');
-    const designAt = main.indexOf('ui::Designer::new');
+    const designAt = main.indexOf('ui::Designer::new_in_place');
     ok(calibrateAt !== -1, 'the corners are asked for');
     ok(designAt !== -1, 'the design is built');
     ok(calibrateAt < designAt, 'the corners come first: the mapping is what makes a pointer possible');
@@ -368,7 +368,8 @@ test('the firmware\'s entry point is one call, and main.rs never names a display
             notContains(main, pin, `${id}: main.rs names no display pin`);
             notContains(header, pin, `${id}: the header names no display pin`);
         }
-        contains(main, 'ui::Designer::new(');
+        contains(main, 'ui::Designer::new_in_place(');
+        contains(main, 'DESIGN_CELL.uninit()');
         contains(main, 'panel::DRAW_WIDTH as u32');
     }
 });

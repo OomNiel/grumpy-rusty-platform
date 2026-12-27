@@ -59,7 +59,8 @@ import {
     sidecarContextSize,
     sidecarGpuLayers
 } from './localModels';
-import { OWN_SERVER_SPECS, formatBytes, ownServerSpecByFileName, specByFileName, type ModelSpec } from './modelSpecs';
+import { OWN_SERVER_SPECS, contextCeilingFor, formatBytes, ownServerSpecByFileName, specByFileName, type ModelSpec } from './modelSpecs';
+import { autoContextFor } from './promptBudget';
 import { scanForModelFiles, setupFacts, type FoundModelFile } from './localModelCore';
 import { allModelSpecs, ensureModelFile, extensionContext, modelFileFor, modelFolder } from './runtime';
 import { describeInstall, findInstalledLlamaServer, installLlamaServer, llamaInstallRoot, llamaServerVersion } from './llamaInstall';
@@ -565,7 +566,15 @@ export async function startOwnLlamaServer(request: LlamaStartRequest): Promise<L
     const launch = {
         modelPath,
         threads,
-        contextSize: sidecarContextSize(request.contextLength ?? 0, recommended.contextSize),
+        // The panel's Context window is what the user asked for, and it feeds the launch too: the Load button's
+        // own field first, then the setting, then Auto (half of what is free) — never a silent 8 192.
+        contextSize: sidecarContextSize(
+            request.contextLength
+                ?? (Number(cfg.get<number>('loadContextLength', 0))
+                    || Number(cfg.get<number>('contextSize', 0))
+                    || autoContextFor(facts.freeRamGb, contextCeilingFor(facts.totalRamGb))),
+            recommended.contextSize
+        ),
         gpuLayers: sidecarGpuLayers(request.gpu ?? 'auto') || recommended.gpuLayers,
         extraArgs: request.extraArgs ?? cfg.get<string>('llamaServerArgs', '')
     };
@@ -641,6 +650,8 @@ export interface RunningLlamaServer {
     /** From `/props`, so the "already running" message can name the file it serves. */
     modelPath?: string;
     buildInfo?: string;
+    /** The window this server was started with (`n_ctx`); undefined when `/props` did not say. */
+    contextSize?: number;
 }
 
 /**
@@ -695,7 +706,8 @@ async function askPort(port: number): Promise<RunningLlamaServer | undefined> {
         port,
         modelId: typeof id === 'string' ? id : path.basename(parsed?.modelPath ?? 'llama-server'),
         modelPath: parsed?.modelPath,
-        buildInfo: parsed?.buildInfo
+        buildInfo: parsed?.buildInfo,
+        contextSize: parsed?.contextSize
     };
 }
 

@@ -34,6 +34,11 @@ static LEDC_CELL: static_cell::StaticCell<Ledc<'static>> = static_cell::StaticCe
 static BACKLIGHT_TIMER_CELL: static_cell::StaticCell<timer::Timer<'static, LowSpeed>> =
     static_cell::StaticCell::new();
 
+/// The design, built once on the first calibrated frame and drawn on from then on. A static because a
+/// Designer is tens of kilobytes (a GuiContext of NODES-sized vectors): inside State it is copied
+/// through the stack at boot, and returned by value it doubles that frame.
+static DESIGNER_CELL: static_cell::StaticCell<ui::Designer> = static_cell::StaticCell::new();
+
 /// Every value this sketch keeps: the design and the panel it is drawn on, created once by setup() and used by
 /// the loop in main().
 pub struct State {
@@ -46,7 +51,7 @@ pub struct State {
     backlight: Backlight,
 
     /// The design. On a panel with no touchscreen this loop is the only thing that asks it whether anything changed.
-    screen: ui::Designer,
+    screen: &'static mut ui::Designer,
 
     /// The console the host hands the time over on. This board’s USB socket is wired to the chip, so its console is the USB-Serial-JTAG controller itself.
     console: UsbSerialJtag<'static, esp_hal::Blocking>,
@@ -196,7 +201,7 @@ pub async fn setup(spawner: Spawner) -> State {
     } else {
         (width as u32, height as u32)
     };
-    let mut screen = ui::Designer::new(width_i, height_i);
+    let mut screen = ui::Designer::new_in_place(DESIGNER_CELL.uninit(), width_i, height_i);
     display.clear(Rgb565::BLACK).expect("panel write failed");
     // Timed, like the diagnostics screen and for the same reason: the number is what turns "the panel is
     // slow" into something a change can be compared against. The shapes draw in rows -- one canvas call

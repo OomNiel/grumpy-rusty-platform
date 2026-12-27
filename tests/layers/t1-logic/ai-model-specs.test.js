@@ -125,6 +125,15 @@ test('formatBytes and defaultThreads are the wording and rule the log uses', () 
     equal(specs.recommendedContextFor(24), 16384);
     equal(specs.recommendedContextFor(14), 8192);
     equal(specs.recommendedContextFor(6), 4096);
+    // The form's ceiling is four times that at every step, keyed on *total* memory so it does not shrink while
+    // the panel is open (asked 2026-12-08: "limit to a reasonable maximum for the user's machine").
+    equal(specs.contextCeilingFor(128), 262144);
+    equal(specs.contextCeilingFor(64), 131072);
+    equal(specs.contextCeilingFor(28), 65536, 'this machine: 28 GB');
+    equal(specs.contextCeilingFor(16), 32768);
+    equal(specs.contextCeilingFor(8), 16384);
+    equal(specs.contextCeilingFor(NaN), 16384, 'junk memory is treated as a small machine, not as no limit');
+    equal(specs.contextCeilingFor(-5), 16384);
 });
 
 // ------------------------------------------------ models for machines that are not this one (2026-10-04)

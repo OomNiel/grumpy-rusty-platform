@@ -25,12 +25,19 @@ use main_header::*;
 
 /// Every value this sketch keeps: the design and the panel it is drawn on, created once by setup() and used by the loop in
 /// main().
+
+/// The design, built once by setup() and drawn on from then on. A static because a Designer is tens of
+/// kilobytes: by value it is copied through the stack in setup(), and returned by value it doubles that.
+static DESIGN_CELL: StaticCell<ui::Designer> = StaticCell::new();
+
 pub struct State {
     /// The panel, its touch controller and the card, brought up by `panel::init`.
     hardware: panel::Hardware,
 
     /// The design -- the markup compiled from src/ui.kdl, and the state a finger moves through it.
-    design: ui::Designer,
+    /// A reference into DESIGN_CELL: the design itself is tens of kilobytes and must not travel
+    /// through the stack.
+    design: &'static mut ui::Designer,
 }
 
 /// One-time initialisation -- the Arduino setup().
@@ -72,7 +79,8 @@ pub async fn setup(spawner: Spawner) -> State {
 
     // The drawing area is the panel's turned size, not its native one: mipidsi swaps the two itself for
     // a vertical rotation, so the design has to be laid out against what it will actually paint.
-    let mut design = ui::Designer::new(
+    let mut design = ui::Designer::new_in_place(
+        DESIGN_CELL.uninit(),
         panel::DRAW_WIDTH as u32,
         panel::DRAW_HEIGHT as u32,
     );

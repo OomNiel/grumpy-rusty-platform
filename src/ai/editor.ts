@@ -38,6 +38,7 @@ import {
     methodTooLong,
     normalizeAssistantConfig,
     probeServer,
+    promptRoom,
     squeezedAnswerNotice,
     type AssistantConfig,
     type ChatMessage,
@@ -123,7 +124,8 @@ export function assistantConfig(): AssistantConfig {
         temperature: cfg.get('temperature'),
         showDiff: cfg.get('showDiff'),
         tools: cfg.get('tools'),
-        internetTools: cfg.get('internetTools')
+        internetTools: cfg.get('internetTools'),
+        agentEdits: cfg.get('agentEdits')
     });
 }
 
@@ -616,7 +618,7 @@ export async function runImplement(document: vscode.TextDocument, line0: number,
     const span = enclosingFnSpan(text, caret);
     const project = await readActiveProject();
     const facts = promptFacts({ document, text, project }, span);
-    const room = Math.max(0, cfg.contextSize - cfg.maxTokens - PROMPT_SLACK);
+    const room = promptRoom(cfg.contextSize, cfg.maxTokens);
 
     let messages: ChatMessage[];
     let dropped: string[];
@@ -671,7 +673,7 @@ export async function runImplement(document: vscode.TextDocument, line0: number,
     const budget = answerBudget(cfg.maxTokens, contextSize, promptTokens);
     const squeezed = squeezedAnswerNotice(budget, contextSize, promptTokens);
     if (squeezed !== undefined) {
-        log(`assistant: answer budget ${budget.maxTokens} of ${cfg.maxTokens} tokens — prompting ${promptTokens}`);
+        log(`assistant: answer budget ${budget.maxTokens} of ${cfg.maxTokens > 0 ? cfg.maxTokens : 'unlimited'} tokens — prompting ${promptTokens}`);
         void vscode.window.showWarningMessage(squeezed);
     }
 
@@ -944,7 +946,7 @@ export async function fixLineWithAI(uri: vscode.Uri, line: number, message: stri
     // enough to know what the line belongs to, and they are labelled "context; do not change them".
     const span = enclosingFnSpan(text, at);
     const project = await readActiveProject();
-    const room = Math.max(0, cfg.contextSize - cfg.maxTokens - PROMPT_SLACK);
+    const room = promptRoom(cfg.contextSize, cfg.maxTokens);
     const { messages } = fitMessages(
         (f) => buildLineFixPrompt({
             line: original,
@@ -961,9 +963,14 @@ export async function fixLineWithAI(uri: vscode.Uri, line: number, message: stri
 
     let answer: ChatOutcome;
     try {
-        // Greedy, and short: the budget is part of the instruction (see LINE_FIX_TOKENS).
+        // Greedy, and short: the budget is part of the instruction (see LINE_FIX_TOKENS). Unlimited is
+        // capped here too — a one-line fix must not become an open-ended answer.
         answer = await runChat(
-            { ...cfg, maxTokens: Math.min(cfg.maxTokens, LINE_FIX_TOKENS), temperature: 0 },
+            {
+                ...cfg,
+                maxTokens: cfg.maxTokens > 0 ? Math.min(cfg.maxTokens, LINE_FIX_TOKENS) : LINE_FIX_TOKENS,
+                temperature: 0
+            },
             messages,
             `Fixing line ${at}…`
         );
@@ -1031,7 +1038,7 @@ export async function fixWithAI(uri: vscode.Uri, line: number, message: string):
     const func = text.slice(offsets.start, offsets.end);
     const project = await readActiveProject();
     const facts = promptFacts({ document, text, project }, span);
-    const room = Math.max(0, cfg.contextSize - cfg.maxTokens - PROMPT_SLACK);
+    const room = promptRoom(cfg.contextSize, cfg.maxTokens);
     const { messages } = fitMessages((f) => buildFixPrompt({ ...f, description: message, func }), facts, room);
 
     let answer: ChatOutcome;
@@ -1209,7 +1216,7 @@ async function fixOne(
         const heading = error.code ? `${error.code}: ${error.message}` : error.message;
         const finding = `${heading}\n(at ${path.basename(error.file)}:${error.line}:${error.column})`;
         const facts = promptFacts({ document, text, project }, span);
-        const room = Math.max(0, cfg.contextSize - cfg.maxTokens - PROMPT_SLACK);
+        const room = promptRoom(cfg.contextSize, cfg.maxTokens);
         const { messages } = fitMessages((f) => buildFixPrompt({ ...f, description: finding, func }), facts, room);
         if (cancelled()) return 'no-fix';
         const answer = await runChat(cfg, messages, `Fixing ${describeCompilerError(error)}…`);

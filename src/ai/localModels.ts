@@ -960,6 +960,15 @@ export interface LlamaProps {
     modelPath?: string;
     buildInfo?: string;
     totalSlots?: number;
+    /**
+     * The window the server was actually started with (`default_generation_settings.n_ctx`).
+     *
+     * Read for one reason: a request larger than this is refused outright with
+     * `exceed_context_size_error`, and the setting the panel calls "Context window" cannot change a server
+     * that is already running (2026-12-09: the panel said 60 000, the server had `-c 16384`, and the
+     * transcript was 19 471 tokens).
+     */
+    contextSize?: number;
 }
 
 /**
@@ -969,11 +978,18 @@ export interface LlamaProps {
  * OpenAI shape and this one is a llama-server beyond argument.
  */
 export function parseLlamaProps(body: unknown): LlamaProps {
-    const o = (body ?? {}) as { model_path?: unknown; build_info?: unknown; total_slots?: unknown };
+    const o = (body ?? {}) as {
+        model_path?: unknown;
+        build_info?: unknown;
+        total_slots?: unknown;
+        default_generation_settings?: { n_ctx?: unknown };
+    };
+    const nCtx = Number(o.default_generation_settings?.n_ctx);
     return {
         modelPath: typeof o.model_path === 'string' && o.model_path ? o.model_path : undefined,
         buildInfo: typeof o.build_info === 'string' && o.build_info ? o.build_info : undefined,
-        totalSlots: typeof o.total_slots === 'number' ? o.total_slots : undefined
+        totalSlots: typeof o.total_slots === 'number' ? o.total_slots : undefined,
+        contextSize: Number.isFinite(nCtx) && nCtx > 0 ? Math.round(nCtx) : undefined
     };
 }
 

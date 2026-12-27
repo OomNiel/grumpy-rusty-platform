@@ -511,7 +511,8 @@ async function startViaProcess(opts: { onProgress?: (message: string) => void })
     const cfg = configView(SETTINGS);
     const outcome = await startOwnLlamaServer({
         modelPath: cfg.get<string>('llamaServerModelPath', ''),
-        contextLength: cfg.get<number>('loadContextLength', 0),
+        // The Context window in Model & settings, when the Load button's own field is unset.
+        contextLength: Number(cfg.get<number>('loadContextLength', 0)) || Number(cfg.get<number>('contextSize', 0)),
         gpu: cfg.get<string>('loadGpu', 'auto'),
         threads: cfg.get<number>('threads', 0),
         onProgress: opts.onProgress

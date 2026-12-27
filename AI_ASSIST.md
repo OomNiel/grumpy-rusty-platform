@@ -17,11 +17,15 @@ Two things are worth knowing before the steps:
 ## 1. Turn it on
 
 1. Open the **AI Assist** view in the Rusty Platform sidebar, or run **Rusty AI: Open the Assistant Panel**.
-2. In **Model & settings**, set **Backend** to one of:
-   - **A server I run** — you already have an OpenAI-compatible server.
+2. In **Model & settings**, choose the **Select Inference engine**:
+   - **llama.cpp** — you already run an OpenAI-compatible `llama-server` (or let the extension start yours).
    - **The extension's own runtime** — the extension builds and runs its own local runtime.
+   - **Off** — no model; only that engine's own fields are shown either way.
 
-Save. With **A server I run**, also fill in the **Endpoint** (for example `http://127.0.0.1:1234/v1`).
+Save. With **llama.cpp**, also fill in the **Endpoint** (for example `http://127.0.0.1:1234/v1`).
+**GPU Offload**, **Context window** and **Longest answer** apply to both engines: offload is written as
+`loadGpu` for llama.cpp and as the runtime's own layer count for the built-in one, the window cannot be set
+above what this machine can hold, and **Longest answer** has an **Unlimited** tick box (`maxTokens: -1`).
 
 ### Turning it off, and the server that comes back at login
 
@@ -133,13 +137,32 @@ KB and a result at 50 KB, and one turn may take at most 10 tool steps. The setti
 `rustyPlatform.assistant.tools`; it is a capability, so switch it off on a machine where you do not want a model
 to change files or run commands.
 
+**The context gauge sits beside "Console only".** A thin bar and a percentage show how much of the window the
+conversation in front of you is using: green below 70 %, amber from 70 %, red from 90 % — the point at which the
+next long turn starts leaving earlier messages out (see the fitting rule below). Hover it for the numbers
+(`19,471 of 60,160 tokens, 32%`). It moves at the start of a turn and again as the server reports prompt tokens,
+and it keeps its last reading when the panel is reopened.
+
+**Context window has an Auto tick box.** Auto is stored as `contextSize: 0` and resolved where it is used: half
+of this machine's *available* memory, at roughly 96 KiB of cache per token, capped by the machine's ceiling
+(65 536 tokens on 28 GB). The note under the field says the number Auto picked, so "Auto" is a decision you can
+read rather than a mystery. The same value is handed to a llama-server this extension starts.
+
+**A request is fitted to the window the server actually has.** The Context window setting is what the extension
+*asks for* when it starts a runtime — a llama-server that is already running keeps the `--ctx-size` it was
+launched with, and `/props` reports it. The chat plans against the **smaller** of the two, so a 60 000-token
+setting cannot send 60 000 tokens to a `-c 16384` server; when they genuinely differ, the status line says so
+once and prints the `--ctx-size` value to restart with. Past the budget the transcript keeps the system message
+and the first thing you asked, adds the newest turns until it fits, and says how many earlier messages were left
+out — a long conversation shortens its own prompt instead of failing (`exceed_context_size_error`).
+
 **A file too big for one answer is written in pieces.** `write_file` has to fit the model's answer budget
 (`rustyPlatform.assistant.maxTokens`), and asking for a whole new module in one call is the ordinary way to run
 out of it. The model is told to write the first part, then call `write_file` again with `append: true` for the
 rest. If a call is still cut off mid-JSON, it is **not run** — nothing half-written reaches the disk — the model
 is told what happened and gets one retry that must be smaller, and then the turn ends with a sentence naming
-your budget and the size that arrived. Raise `rustyPlatform.assistant.maxTokens` (the setting stops at 16384) or
-ask for a smaller file when you see it.
+your budget and the size that arrived. Raise `rustyPlatform.assistant.maxTokens` (it stops at 16384, or tick
+**Unlimited** for `-1`) or ask for a smaller file when you see it.
 
 **"Build the project for release" is a tool call, not a refusal.** `build_project` runs the same `cargo build`
 the palette runs — `--release` when asked, `cargo check` when the model asks for the faster pass — inside the
@@ -161,6 +184,50 @@ Only public `http(s)` addresses are fetched — `localhost`, private, link-local
 including hostnames that resolve to one — redirects are re-checked at every hop, and a page's text is marked as
 **untrusted data**, never as instructions. A PDF or a JavaScript-only page is converted to text through the
 Jina Reader service. The setting is `rustyPlatform.assistant.internetTools`.
+
+**Agent on makes the model work in the project instead of describing the work.** It is the third switch,
+beside **Tools on** and **Internet on**, and it is **off by default**. Asked on 2026-12-08 to add a weather panel
+to a real project, the model answered with a 200-line example; asked to *"implement this code into the project"*,
+it listed three steps and changed nothing. Nothing was missing — the tools were on — except that the prompt asked
+for an essay. With **Agent on** the system message says: read every file you are about to touch, make the change
+with `write_file`, **do not paste code into the reply** (the file on disk is the answer), state a plan of at most
+six steps, then carry it out one step at a time and `build_project` after each. The setting is
+`rustyPlatform.assistant.agentEdits`, and it needs **Tools on** to mean anything.
+
+* **Fourteen generic rules travel with every agent turn** (`ai/agentRules.ts`, ~370 tokens). They are the
+  discipline, not the knowledge: plan and name at most six files; read before writing; never edit a file that
+  announces it is generated; keep declarations you have no reason to change; never replace a big file with a
+  fragment; the project's own dependency versions outrank your memory; say "I do not know" rather than invent a
+  pin or a signature; never fabricate data; build after every step; fix the first error only; a turn is not
+  finished until the last build passed; report only what you observed; no code blocks unless asked; finish in
+  five lines. Your **house rules** are appended after them and **win** where they conflict. The suite pins the
+  count, the ids and the token budget, so the list cannot quietly grow.
+* **The build is the extension's, not the model's claim.** If an agent turn edited files and never got a passing
+  build, the extension runs `cargo check` itself — with the project's own toolchain — and hands the compiler's
+  output back for up to **three** repair rounds. A turn that still does not build ends with one line saying so,
+  rather than an answer that reads like success.
+* **Three writes are refused outright**: a placeholder instead of a file (`<MODIFIED_…>`, `…`), a fragment that
+  would replace a file over 2 KB with under a tenth of itself, and any change to a file whose first lines say it
+  is generated. The refusal is a failed tool result that names the rule and the way forward, so the model can
+  still finish the task — and it exists because the alternative was measured: on 2026-12-08 a 24-byte placeholder
+  replaced a 24 KB generated `src/ui.rs`.
+* **Revert.** Before the first byte of any file changes, its current contents are copied into the extension's
+  storage; the **Revert** button beside the other actions (and *Rusty AI: Revert the Agent's Last Edit*) puts
+  exactly those files back, deletes files the agent created, and **leaves alone** any file edited after the agent
+  wrote it. The record is on disk, so it survives a reload. A turn that only read files records nothing, and
+  Revert keeps pointing at the last turn that actually changed something. Typing **revert** or **undo** into
+  the chat runs it too — that sentence is the extension's, not a question for the model.
+* **API notes.** With **Internet on** as well, the extension reads the crate versions out of the project's own
+  `Cargo.toml`, fetches the docs.rs pages of the two or three crates whose API actually bites (`esp-hal`,
+  `esp-radio`/`esp-rtos`, `embassy-net`, `mipidsi`, `embedded-gui`), and keeps a ~3 KB digest in
+  `.rusty/api-notes.md` (git-ignored). It is refreshed when the dependency list changes and travels in the
+  system message: the 2026-12-08 answer used esp-hal 0.16 idioms in a project whose own prompt said
+  `esp-hal = "~1.2.2"`, and no sampling setting fixes that — showing the page does.
+* **Measuring it.** *Rusty AI: Run the Agent Eval (5 tasks)…* runs five fixed tasks — one function, a new module,
+  a build repair, a Designer change, and the weather feature that failed — against whatever model the settings
+  point at. Each task is snapshotted and reverted afterwards, and the report names the checks that failed (edited
+  a file / built the project / answer is not a pasted implementation / no placeholder data). Use it before
+  deciding a model "is not intelligent enough": it turns that into a number.
 
 **A server without native tool calling still works.** `llama-server` only offers the model real tool calling when
 it was started with `--jinja`; without it the schemas go to the model as ordinary text and the model answers with
@@ -338,8 +405,9 @@ by default, a child process elsewhere), plus `gpuVramGb` for a card the extensio
 | `showDiff` | `true` | Review the proposal before it is written |
 | `tools` | `true` | **Tools on**, beside the assistant switch: let the model read and write files in the workspace, run commands, and build the project |
 | `internetTools` | `false` | **Internet on**, beside **Tools on**: let the model search the web and read public pages for datasheets, pinouts, display specifications and module documentation |
+| `agentEdits` | `false` | **Agent on**, beside **Internet on**: the model edits the project and builds it instead of describing the change; every file it touches is snapshotted first so **Revert** can put the last turn back |
 | `verifyAfterApply` | `true` | Offer a `cargo check` after a proposal is applied |
-| `maxTokens` | `8192` | The longest answer the local model may write, 64–16384 (the one-line fix is capped at 200 regardless). A tool call has to fit it too: a larger file is written with `append` |
+| `maxTokens` | `8192` | The longest answer the local model may write, 64–16384, or `-1` for **Unlimited** (the request then leaves `max_tokens` out and only the context window caps it; the one-line fix is capped at 200 regardless). A tool call has to fit it too: a larger file is written with `append` |
 | `temperature` | `0.2` | Sampling temperature — low is right for code |
 | `timeoutSeconds` | `60` | How long the model may go **without producing anything** before the request is treated as dead |
 | `conventions` | `[]` | The house rules you accepted |
