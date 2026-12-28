@@ -17,6 +17,7 @@ import { startViewId } from '../../src/designer/model';
 import { registerDesignFont } from './glyphs';
 import { rasteriseFont } from './rasterise';
 import { CanvasView } from './canvas';
+import { setForecast } from './forecast';
 import { clearBitmaps, setBitmap } from './bitmaps';
 import { clearIconCache } from './icons';
 import type { DesignerImageAsset } from '../../src/designer/imageAssets';
@@ -236,9 +237,10 @@ const panels = {
         pendingAssets.set(requestId, apply);
         host.postMessage({ type: 'pickAsset', requestId, kind });
     },
-    onAction(action: DesignerActionId) {
-        // The extension owns the serial port and the terminal, so the panel only asks.
-        host.postMessage({ type: 'action', action });
+    onAction(action: DesignerActionId, widgetId?: string) {
+        // The extension owns the serial port and the terminal, so the panel only asks. The widget id
+        // travels along for actions about the widget's own data; the rest ignore it.
+        host.postMessage({ type: 'action', action, widgetId });
     },
     onFontMenu(fontId: string, x: number, y: number) {
         // Positioned against the page, because the menu is an overlay and not part of the field's flow.
@@ -304,6 +306,9 @@ window.addEventListener('message', (event: MessageEvent<
         selectedId = undefined;
         state = initialState(message.document);
         view.select(undefined);
+        // A project that opens has not fetched a forecast yet: the placed items show their dashes until
+        // the extension's fetch answers and a report carries one.
+        setForecast(undefined);
         // Pictures before the first paint when they are already here; the redraw each one triggers is cheap and
         // happens once, so the canvas is never left showing an asset placeholder over a file it did receive.
         clearBitmaps();
@@ -336,6 +341,14 @@ window.addEventListener('message', (event: MessageEvent<
     if (message.type === 'report') {
         // A picture the design has just started to use arrives with the report that mentions it.
         loadBitmaps(message.images);
+        if (message.forecast !== undefined) {
+            // The extension's fetch answer: the canvas draws each placed item's value from it, so the
+            // weather widget shows the readings it was asked for the moment the verdict lands.
+            setForecast(message.forecast);
+            if (state !== undefined) {
+                view.setState(state);
+            }
+        }
         if (message.fonts !== undefined) {
             for (const [name, pixels] of Object.entries(message.fonts)) {
                 registerDesignFont(name, {

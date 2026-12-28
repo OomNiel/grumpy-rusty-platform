@@ -930,6 +930,16 @@ export function designHasClock(document: DesignerDocument): boolean {
 }
 
 /**
+ * Whether the design draws a weather widget.
+ *
+ * The answer travels into the generated `ui.rs` as `HAS_WEATHER`, which is a `const` and folded away
+ * at build time, so a design without one never joins the network again on its behalf.
+ */
+export function designHasWeather(document: DesignerDocument): boolean {
+    return document.widgets.some((widget) => widget.tag === 'yr_weather');
+}
+
+/**
  * Whether the design reads a battery through an ADC pin.
  *
  * A status bar only asks the firmware for a battery reading when its gauge is shown *and* a pin was
@@ -1079,6 +1089,28 @@ export function emitUiRs(document: DesignerDocument, touch = true): string {
     const batteryBars = document.widgets.filter(
         (widget) => widget.tag === 'status_bar' && widget.props.show_battery !== false,
     );
+    const weatherWidgets = document.widgets.filter((widget) => widget.tag === 'yr_weather');
+    // The main loop hands the forecast over as soon as the fetch task publishes one. Like set_battery,
+    // the method exists even in a design without the widget, so main.rs keeps one shape.
+    const weatherMethod = `    /// The forecast the weather widget shows, handed over by the fetch task.
+${
+    weatherWidgets.length === 0
+        ? '    ///\n    /// This design has no weather widget, so it does nothing.\n'
+        : ''
+}    pub fn set_forecast(&mut self, forecast: WeatherForecast) {
+${
+    weatherWidgets.length === 0
+        ? '        let _ = forecast;'
+        : weatherWidgets
+            .map(
+                (widget) =>
+                    `        let _ = self.gui.borrow_mut().set_forecast(self.widgets.${rustFieldName(widget.id)}, forecast);`,
+            )
+            .join('\n')
+}
+    }
+
+`;
     // The firmware calls this once a second with the ADC result. It always exists -- like the wall clock's
     // setters -- so main.rs can be written once and a design that later gains a battery gauge needs no
     // hand edit. A design with no gauge has nothing to update.
@@ -1228,6 +1260,8 @@ pub use design::${PINNED_SCREEN_ID}Widgets;
 pub const NODES: usize = design::${PINNED_SCREEN_ID}App::NODE_COUNT;
 /// Whether the design draws a clock -- what decides whether the firmware keeps a time at all.
 pub const HAS_CLOCK: bool = ${designHasClock(document)};
+/// Whether the design draws a weather widget -- what decides whether the firmware joins Wi-Fi for it.
+pub const HAS_WEATHER: bool = ${designHasWeather(document)};
 /// The ADC input the status bar's battery gauge reads, when the design named one.
 #[allow(dead_code)]
 pub const BATTERY_PIN: Option<u8> = ${batteryPin === undefined ? 'None' : `Some(${batteryPin})`};
@@ -1416,7 +1450,7 @@ ${armText}
         }
     }
 ${viewMethods}
-${batteryMethod}    /// True when something changed and the panel needs repainting.
+${batteryMethod}${weatherMethod}    /// True when something changed and the panel needs repainting.
 ${isDirtyDoc}    pub fn is_dirty(&self) -> bool {
 ${isDirty}
     }

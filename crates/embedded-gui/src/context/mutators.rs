@@ -12,7 +12,7 @@ use crate::{
     },
     widgets::{
         ClockWidget, KeyboardLayout, KeypadMode, SurfaceState, TextLines, WidgetKind, WidgetNode,
-        TEXTAREA_CAPACITY,
+        WeatherForecast, TEXTAREA_CAPACITY,
     },
 };
 use embedded_graphics_core::pixelcolor::Rgb565;
@@ -789,6 +789,46 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
                     if let Some(date) = date {
                         self.dirty.add(date)?;
                     }
+                }
+                Ok(())
+            }
+            _ => Err(GuiError::NotFound),
+        }
+    }
+
+    /// The forecast a weather widget shows, or `None` when the id is not a weather widget.
+    #[cfg(feature = "rich-widgets")]
+    pub fn forecast(&self, id: WidgetId) -> Option<WeatherForecast> {
+        match self.node(id)?.kind {
+            WidgetKind::YrWeather(weather) => Some(weather.forecast),
+            _ => None,
+        }
+    }
+
+    /// Whether at least one fetch has landed in the weather widget yet.
+    #[cfg(feature = "rich-widgets")]
+    pub fn forecast_fetched(&self, id: WidgetId) -> Option<bool> {
+        self.forecast(id).map(|forecast| forecast.fetched)
+    }
+
+    /// Stores the forecast a weather widget shows, repainting its whole cell.
+    ///
+    /// The forecast is owned and `Copy`, so this hands over a value the fetch built rather than a
+    /// reference into a body that no longer exists. The whole cell is marked dirty so the card's face
+    /// is redrawn with the new readings.
+    #[cfg(feature = "rich-widgets")]
+    pub fn set_forecast(
+        &mut self,
+        id: WidgetId,
+        forecast: WeatherForecast,
+    ) -> Result<(), GuiError> {
+        let rect = self.absolute_rect(id).ok_or(GuiError::NotFound)?;
+        let node = self.node_mut(id).ok_or(GuiError::NotFound)?;
+        match node.kind {
+            WidgetKind::YrWeather(ref mut weather) => {
+                if weather.forecast != forecast {
+                    weather.forecast = forecast;
+                    self.dirty.add(rect)?;
                 }
                 Ok(())
             }

@@ -52,14 +52,18 @@ import { BUILT_IN_FONTS, type FontSupport } from '../../src/designer/fonts';
 import {
     type DesignerState,
     addFont,
+    addWeatherField,
     assignView,
     declareFontFromPath,
     duplicateWidget,
+    moveWeatherField,
     moveWidget,
+    removeWeatherField,
     removeWidget,
     renameWidget,
     removeFont,
     reorderWidget,
+    resizeWeatherField,
     resizeWidget,
     setChildren,
     setFontField,
@@ -67,9 +71,21 @@ import {
     setNavigateTarget,
     setProperty,
     setScreenField,
+    setWeatherFieldColor,
+    setWeatherFieldTextScale,
     toggleEvent,
     viewsOf,
 } from '../../src/designer/state';
+import {
+    WEATHER_FIELDS,
+    WEATHER_FIELD_DEFAULT_SIZE,
+    WEATHER_FIELD_MAX_SIZE,
+    WEATHER_FIELD_MAX_TEXT_SCALE,
+    WEATHER_FIELD_MIN_SIZE,
+    WEATHER_FIELD_MIN_TEXT_SCALE,
+    weatherFieldTextScale,
+    type WeatherFieldId,
+} from '../../src/designer/weatherFields';
 
 /**
  * The event the panel has selected on a widget.
@@ -118,8 +134,11 @@ export interface PanelCallbacks {
      * Actions are the work only the extension can do -- it owns the filesystem, the terminal and the
      * serial port -- so the panel sends the id and forgets it. Nothing is awaited: the answer arrives
      * as a report, the same channel a save uses.
+     *
+     * `widgetId` is the widget that was pressed, for actions that read the widget's own data -- the
+     * forecast fetch asks for the location the widget declares. Actions that do not care ignore it.
      */
-    onAction(action: DesignerActionId): void;
+    onAction(action: DesignerActionId, widgetId?: string): void;
 
     /**
      * The Hardware panel's wiring changed.
@@ -361,8 +380,13 @@ export function renderProperties(
         if (spec.props.length > 0) {
             root.append(propertyForm(state, widget, spec, callbacks));
         }
+        if (widget.tag === 'yr_weather') {
+            // The placed forecast items are the widget's face, so they are edited here rather than in
+            // the property list: each one has a position, a size and a colour of its own.
+            root.append(weatherFieldsForm(state, widget, callbacks));
+        }
         if (spec.actions !== undefined && spec.actions.length > 0) {
-            root.append(actionForm(spec, callbacks));
+            root.append(actionForm(spec, widget, callbacks));
         }
         root.append(eventForm(state, widget, callbacks, spec, selection));
         if (spec.children !== undefined) {
@@ -370,6 +394,105 @@ export function renderProperties(
         }
     }
     root.append(layerList(state, selectedId, callbacks));
+}
+
+/**
+ * The placed forecast items of a `yr_weather` widget.
+ *
+ * One row per reading: where it sits inside the widget, how big it is, what colour it is, and a way to
+ * take it off the face again. Readings that are not placed yet are offered in a picker above -- each
+ * can appear once, so a placed reading leaves the list rather than gaining a second copy.
+ *
+ * New items land on a staggered grid from the widget's top-left corner and the mutator clamps the spot
+ * into the widget, so an add never produces an item the canvas cannot show or the validator would reject.
+ */
+function weatherFieldsForm(
+    state: DesignerState,
+    widget: DesignerWidget,
+    callbacks: PanelCallbacks,
+): HTMLElement {
+    const node = section('Forecast fields');
+    const placed = widget.fields ?? [];
+
+    const available = WEATHER_FIELDS.filter((def) => !placed.some((item) => item.field === def.id));
+    if (available.length > 0) {
+        const picker = element('select', 'field-input');
+        for (const def of available) {
+            const option = element('option', undefined, def.label);
+            option.value = def.id;
+            picker.append(option);
+        }
+        const add = button('Add', 'secondary-button', () => {
+            const field = picker.value as WeatherFieldId;
+            const step = WEATHER_FIELD_DEFAULT_SIZE + 10;
+            const columns = Math.max(1, Math.floor((widget.width - 8) / step));
+            const row = Math.floor(placed.length / columns);
+            const column = placed.length % columns;
+            callbacks.onEdit(
+                addWeatherField(
+                    state,
+                    widget.id,
+                    field,
+                    4 + column * step,
+                    4 + row * (WEATHER_FIELD_DEFAULT_SIZE + 16),
+                ),
+            );
+        });
+        const row = element('div', 'field');
+        row.append(element('span', 'field-label', 'Reading'));
+        row.append(picker);
+        row.append(add);
+        node.append(row);
+    } else {
+        node.append(element('p', 'panel-note', 'All nine readings are placed.'));
+    }
+
+    for (const item of placed) {
+        const head = element('div', 'field');
+        head.append(
+            element('span', 'field-label', WEATHER_FIELDS.find((def) => def.id === item.field)?.label ?? item.field),
+        );
+        head.append(
+            button('Remove', 'secondary-button', () =>
+                callbacks.onEdit(removeWeatherField(state, widget.id, item.field))),
+        );
+        node.append(head);
+        // The same grid the Geometry form uses: four small fields that may each shrink to nothing, so the
+        // numbers line up in a column and never run off the side of the pane.
+        const grid = element('div', 'field-grid');
+        grid.append(
+            field('X', numberInput(item.x, 0, undefined, (value) =>
+                callbacks.onEdit(moveWeatherField(state, widget.id, item.field, value, item.y)))),
+        );
+        grid.append(
+            field('Y', numberInput(item.y, 0, undefined, (value) =>
+                callbacks.onEdit(moveWeatherField(state, widget.id, item.field, item.x, value)))),
+        );
+        grid.append(
+            field(
+                'Size',
+                numberInput(item.size, WEATHER_FIELD_MIN_SIZE, WEATHER_FIELD_MAX_SIZE, (value) =>
+                    callbacks.onEdit(resizeWeatherField(state, widget.id, item.field, value))),
+            ),
+        );
+        const textSize = numberInput(
+            weatherFieldTextScale(item),
+            WEATHER_FIELD_MIN_TEXT_SCALE,
+            WEATHER_FIELD_MAX_TEXT_SCALE,
+            (value) => callbacks.onEdit(setWeatherFieldTextScale(state, widget.id, item.field, value)),
+        );
+        textSize.step = '0.25';
+        textSize.title = 'Text size multiplier relative to the widget font';
+        grid.append(field('Text x', textSize));
+        const colour = element('input', 'field-input');
+        colour.type = 'color';
+        colour.value = item.color;
+        colour.addEventListener('change', () =>
+            callbacks.onEdit(setWeatherFieldColor(state, widget.id, item.field, colour.value)));
+        grid.append(field('Colour', colour));
+        node.append(grid);
+    }
+    return node;
 }
 
 function identityForm(state: DesignerState, widget: DesignerWidget, callbacks: PanelCallbacks): HTMLElement {
@@ -401,11 +524,12 @@ function identityForm(state: DesignerState, widget: DesignerWidget, callbacks: P
  *
  * One per action the catalogue declares, with its help text as the tooltip -- which is where a caveat like
  * "needs the board connected" belongs, since the button has no room for it and the panel should not nag.
+ * The widget travels along so an action about the widget's own data -- the forecast fetch -- can name it.
  */
-function actionForm(spec: KdlWidgetSpec, callbacks: PanelCallbacks): HTMLElement {
+function actionForm(spec: KdlWidgetSpec, widget: DesignerWidget, callbacks: PanelCallbacks): HTMLElement {
     const node = section('Board');
     for (const action of spec.actions ?? []) {
-        const item = button(action.label, 'secondary-button', () => callbacks.onAction(action.id));
+        const item = button(action.label, 'secondary-button', () => callbacks.onAction(action.id, widget.id));
         if (action.help !== undefined) {
             item.title = action.help;
         }

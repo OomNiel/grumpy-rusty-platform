@@ -11,6 +11,81 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.48] - 2026-12-28
+
+### Added
+
+- **Per-item text sizing for the Weather widget's placed readings.** Each placed item now has its own
+  `text_scale` (0.5x–4x, default 1x) applied only to that item's value text, on top of the widget's chosen
+  font and independently of its icon size. The designer's item properties panel exposes it as **Text x**,
+  the canvas preview scales the value text live, the markup stores it as an optional fifth field
+  (`fields="wind:10,40,18,#ff0000,1.5"`) and the board renders magnified glyphs clipped to the widget.
+  Designs without the extra field keep the previous output exactly.
+
+## [0.19.47] - 2026-12-28
+
+### Fixed
+
+- **The Weather widget on the board now draws the designer's placed readings, in their own colours.**
+  Previously the board painted a fixed white card and ignored the canvas layout. The placed items now travel
+  through the markup (`fields="id:x,y,size,#rrggbb;..."`), are parsed and round-tripped by the codegen
+  AST/parser/serializer, emitted as `WeatherField::new(...)` calls, and rendered by `YrWeatherWidget` at
+  each item's position and icon size with its own ink colour for both icon and value. A design that placed
+  no readings keeps the default card face. Icons were added for precipitation, wind, temperature,
+  feels-like, humidity, pressure, sunrise and sunset alongside the condition icon.
+
+## [0.19.46] - 2026-12-28
+
+### Fixed
+
+- **A flashed Designer project now actually fetches the Weather forecast on the board.** The flash workflow
+  writes the PC's time over the serial console right after flashing, and `main.rs` reacts by calling
+  `net::stop_time()`. The generated `net.rs` let that signal abort the Wi-Fi task before it joined the
+  network and spawned the weather fetch — which is why the glass showed the waiting card (cloud icon and
+  `--` rows) indefinitely while the clock still had the right time. The abort is now guarded with
+  `!crate::ui::HAS_WEATHER`, so a weather design keeps the radio up and runs the fetch regardless of the
+  host time hand-over; clock-only designs still release the radio as before.
+
+## [0.19.45] - 2026-12-28
+
+### Fixed
+
+- **The Weather widget's card now fills its cell instead of huddling in the top-left.** The card is laid
+  out from the widget's inner rect: a large centred icon, centred condition/temperature/feels-like, and the
+  readings spread down the cell (with a compact icon-left, two-column layout in short cells). Wrapped lines
+  are measured with the crate's own text engine so rows do not overlap.
+- **The Weather widget now offers a Font field.** `yr_weather` carries an optional `font` property with
+  `fontSupport: 'style'`, so the properties panel shows the Font picker, the generated markup writes
+  `style.font = FontId::…`, and the board card draws with the chosen face. The canvas preview honours it
+  too: the weather placeholder card and the placed field values render with the chosen crate font.
+
+## [0.19.44] - 2026-12-28
+
+### Added
+
+- **The Weather (YR) widget now draws its forecast on the board.** The vendored `YrWeatherWidget` paints a
+  card inside its panel — an icon family for the sky, the condition and temperature, feels-like, wind,
+  rain, humidity, pressure, sunrise/sunset, and today's/tomorrow's windows — and shows dashes before the
+  first fetch rather than invented numbers.
+- **Generated Designer projects fetch the forecast over HTTPS at boot and every twenty minutes.** A new
+  generated `src/weather.rs` asks api.met.no for the widget's `lat`/`lon`/`alt` (re-read from the design
+  and rewritten on every save), parses the compact locationforecast plus the sunrise endpoint, and
+  publishes a `WeatherForecast`. `src/net.rs` keeps the Wi-Fi link up for the fetch, `src/ui.rs` exposes
+  `HAS_WEATHER` and `Designer::set_forecast`, and `src/main.rs` hands each published forecast to the
+  widget. The manifest carries `reqwless`, `embedded-io-async`, `der` and `micromath`, and embassy-net
+  now enables its TCP feature.
+- **Weather runtime memory was measured for the ESP32-035.** The fetch uses 20,736 B of TLS record
+  buffers in the bootloader's reclaimed DRAM alongside the 64 KiB reclaimed heap (86,272 of 98,768 B
+  used), peaks at roughly 33 KB of the 100 KB total heap (64 KiB reclaimed + 36 KiB `.bss`), and adds
+  about 25 KiB of `.bss` statics (`fetch_task` pool, TCP client state, extra stack slots) — the same
+  profile as the verified ESP32-035 weather project, with the 3-widget test design leaving ~70 KB of
+  main-task stack headroom.
+
+### Changed
+
+- **Stale "the face comes later" notes** in the widget crate, codegen and catalogue now describe the
+  drawn card.
+
 ## [0.19.41] - 2026-12-27
 
 ### Fixed

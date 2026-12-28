@@ -35,9 +35,11 @@ import {
 } from '../boards/panels';
 import { emitPanelRs } from '../generate/rp-panel';
 import { emitBatteryRs } from '../generate/esp';
+import { emitWeatherRs } from '../generate/esp-weather';
 import { readActiveProject, readProjectAt } from '../project/activeProject';
 import { pickSerialPort, serialPortCandidates, serialPortEntriesForPlatform } from '../flash/espFlash';
 import { runShellCommand, updateClock } from '../flash/clockSync';
+import { fetchYrForecast } from './yrForecast';
 import { clockHostPlan } from '../flash/clockHost';
 import { closeTerminal, openTerminalNames, runInTerminal } from '../commands/terminal';
 import { lcdRotationFromConfig, setLcdRotationInConfig, type LcdRotation } from '../display/rotation';
@@ -54,6 +56,7 @@ import {
     DESIGNER_KDL_PATH,
     DESIGNER_MODULE_PATH,
     createDocument,
+    defaultProps,
     designCanvasSize,
     pinKeypads,
     screenIdFrom,
@@ -65,8 +68,8 @@ import { collectImageAssets, imageSourcesOf, type DesignerImageAsset } from './i
 import { buildCppImages } from './lvglImages';
 import { parseBdfFont, type DesignFontPixels } from './bitmapFont';
 import { bdfFromRaster, fontIdFromFile, isBitmapFontFile, type RasterisedFont } from './fontImport';
-import type { DesignerEvent } from './catalog';
-import { emitUiRs, handlerName, syncHandlerStubs, designHasBattery, designHasClock, ESP_LOG_MACRO, RP_LOG_MACRO } from './generate';
+import { type DesignerEvent, boardGatedWidgets } from './catalog';
+import { emitUiRs, handlerName, syncHandlerStubs, designHasBattery, designHasClock, designHasWeather, ESP_LOG_MACRO, RP_LOG_MACRO } from './generate';
 import {
     documentFontSizes,
     emitHandlersCppHeader,
@@ -441,7 +444,9 @@ class DesignerPanel {
             if (message.action === 'revealHandler') {
                 await this.revealHandler(message.widgetId, message.event);
             } else {
-                await this.act(message.action);
+                // The widget id travels along for actions about the widget's own data -- the forecast
+                // fetch reads the location the widget declares; the rest ignore it.
+                await this.act(message.action, message.widgetId);
             }
         }
         if (message.type === 'pickAsset') {
@@ -1004,6 +1009,31 @@ class DesignerPanel {
     }
 
     /**
+     * Keeps an ESP project's `src/weather.rs` in step with the design.
+     *
+     * The file carries the HTTPS fetch for the weather widget's point when the design has one;
+     * otherwise it is the no-op shape, so a design without the widget never joins the network again.
+     * Rewriting on save is what makes moving the widget to another town a rebuild rather than a hand
+     * edit of the generated module.
+     */
+    private async syncWeatherRs(document: DesignerDocument): Promise<void> {
+        const board = this.board;
+        if (board?.kind !== 'esp') {
+            return;
+        }
+        const uri = vscode.Uri.joinPath(this.folder, 'src', 'weather.rs');
+        const next = emitWeatherRs(document);
+        if ((await readText(uri)) !== next) {
+            await writeProjectFile(this.folder, 'src/weather.rs', next);
+            this.output.appendLine(
+                designHasWeather(document)
+                    ? '[designer] src/weather.rs rewritten from the design'
+                    : '[designer] src/weather.rs reset (no weather widget in the design)',
+            );
+        }
+    }
+
+    /**
      * Regenerates `src/panel.rs` from the wiring.
      *
      * The file is the Designer's, like `src/ui.rs`: the firmware's pins come from here and nowhere else. A
@@ -1073,7 +1103,10 @@ class DesignerPanel {
         this.fontSignature = declared.signature;
         await this.panel.webview.postMessage({
             type: 'init',
-            unavailable: this.isCppProject() ? unavailableCppWidgets() : [],
+            unavailable: [
+                ...(this.isCppProject() ? unavailableCppWidgets() : []),
+                ...boardGatedWidgets(this.board),
+            ],
             document: this.document,
             canvas,
             paths: { document: DESIGNER_DOCUMENT_PATH, kdl: DESIGNER_KDL_PATH },
@@ -1259,6 +1292,7 @@ class DesignerPanel {
             if (!this.isCppProject()) {
                 await this.syncPanelRs();
                 await this.syncBatteryRs(document);
+                await this.syncWeatherRs(document);
             }
         }
 
@@ -1437,7 +1471,7 @@ class DesignerPanel {
         return fs.existsSync(path.join(this.folder.fsPath, relative));
     }
 
-    private async act(action: DesignerActionId): Promise<void> {
+    private async act(action: DesignerActionId, widgetId?: string): Promise<void> {
         if (action === 'revealKdl') {
             await this.reveal(DESIGNER_KDL_PATH);
         } else if (action === 'revealDocument') {
@@ -1448,6 +1482,8 @@ class DesignerPanel {
             await this.updateClockTime();
         } else if (action === 'serveClockTime') {
             await this.serveClockTime();
+        } else if (action === 'fetchYrForecast') {
+            await this.fetchWeatherForecast(widgetId);
         } else {
             await vscode.commands.executeCommand('revealInExplorer', this.folder);
         }
@@ -1477,6 +1513,57 @@ class DesignerPanel {
         }
         // Said in the panel too: the developer's eye is on the canvas, not the notification corner.
         await this.panel.webview.postMessage({ type: 'report', problems: [], note: result.message });
+    }
+
+    /**
+     * The weather widget's action: one forecast, asked from this PC, for the point the widget declares.
+     *
+     * The board asks api.met.no over Wi-Fi at boot and every twenty minutes; this asks the same service
+     * once from here, so the location the widget was given can be checked before a flash. The rules live
+     * in `./yrForecast`, where they are tested without a network; this method is the seam -- the widget,
+     * the catalogue's defaults, and the report the output and the panel get.
+     */
+    private async fetchWeatherForecast(widgetId: string | undefined): Promise<void> {
+        const widget =
+            widgetId === undefined ? undefined : this.document.widgets.find((candidate) => candidate.id === widgetId);
+        if (widget === undefined) {
+            const message = 'No weather widget was pressed, so there is no forecast point to fetch.';
+            this.output.appendLine(`[designer] fetch forecast: ${message}`);
+            void vscode.window.showWarningMessage(message);
+            await this.panel.webview.postMessage({ type: 'report', problems: [], note: message });
+            return;
+        }
+        // The point the widget declares, with the catalogue's own defaults where a hand-written design
+        // left a field out -- the same defaults the crate's parser applies on the board.
+        const fallbacks = defaultProps(widget.tag);
+        const number = (name: string): number => {
+            const value = widget.props[name] ?? fallbacks[name];
+            return typeof value === 'number' ? value : 0;
+        };
+        const location = { lat: number('lat'), lon: number('lon'), alt: number('alt') };
+        this.output.appendLine(
+            `[designer] fetch forecast: asking api.met.no for ${location.lat}, ${location.lon} at ${location.alt} m`,
+        );
+        const result = await fetchYrForecast({ location });
+        for (const line of result.message.split('\n')) {
+            this.output.appendLine(`[designer] ${line}`);
+        }
+        if (result.ok) {
+            void vscode.window.showInformationMessage(
+                'Forecast fetched from api.met.no -- the full report is in the Designer output.',
+            );
+        } else {
+            void vscode.window.showWarningMessage(result.message);
+        }
+        // Said in the panel too: the developer's eye is on the canvas, not the notification corner.
+        // The report carries the parsed forecast so the canvas can draw the placed items from it --
+        // the same numbers the output just printed, in the shapes the canvas draws.
+        await this.panel.webview.postMessage({
+            type: 'report',
+            problems: [],
+            note: result.message,
+            forecast: result.report,
+        });
     }
 
     /**

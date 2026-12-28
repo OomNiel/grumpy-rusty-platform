@@ -118,7 +118,7 @@ test('the shell runner hands back an error instead of throwing', () => {
     ok(worked.ok, 'and a succeeding one is a success');
 });
 
-test('the clock is the only widget that offers the buttons', () => {
+test('the clock and the weather widget are the only ones that offer buttons', () => {
     const clock = widgetSpec('clock');
     ok(clock !== undefined, 'the clock is in the catalogue');
     equal(clock.actions?.length, 2, 'two actions: one push, one listener');
@@ -134,10 +134,14 @@ test('the clock is the only widget that offers the buttons', () => {
         (clock.actions[1].help ?? '').includes('Monitor'),
         'and the same caveat: Monitor holds the port',
     );
-    // Not a general facility: nothing else in the catalogue has a button.
-    const others = compiled('designer/catalog')
-        .KDL_WIDGETS.filter((widget) => widget.tag !== 'clock')
-        .filter((widget) => (widget.actions?.length ?? 0) > 0)
-        .map((widget) => widget.tag);
-    equal(others, [], 'no other widget offers one yet');
+    // Not a general facility: the weather widget offers its own forecast fetch, and nothing else does.
+    const withActions = compiled('designer/catalog')
+        .KDL_WIDGETS.filter((widget) => (widget.actions?.length ?? 0) > 0)
+        .map((widget) => widget.tag)
+        .sort();
+    equal(withActions, ['clock', 'yr_weather'], 'the clock and the weather widget, and nothing else');
+    const weather = widgetSpec('yr_weather');
+    equal(weather?.actions?.length, 1, 'the weather widget offers one button: the fetch');
+    equal(weather?.actions?.[0].id, 'fetchYrForecast', 'which the extension knows how to do');
+    equal(weather?.actions?.[0].label, 'Fetch Forecast', 'under its own label');
 });

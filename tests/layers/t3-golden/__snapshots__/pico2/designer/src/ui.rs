@@ -28,6 +28,8 @@ pub use design::RustyPanelWidgets;
 pub const NODES: usize = design::RustyPanelApp::NODE_COUNT;
 /// Whether the design draws a clock -- what decides whether the firmware keeps a time at all.
 pub const HAS_CLOCK: bool = false;
+/// Whether the design draws a weather widget -- what decides whether the firmware joins Wi-Fi for it.
+pub const HAS_WEATHER: bool = false;
 /// The ADC input the status bar's battery gauge reads, when the design named one.
 #[allow(dead_code)]
 pub const BATTERY_PIN: Option<u8> = None;
@@ -328,6 +330,13 @@ impl Designer {
     /// This design has no battery gauge, so it does nothing.
     pub fn set_battery(&mut self, percent: u8, charging: bool) {
         let _ = (percent, charging);
+    }
+
+    /// The forecast the weather widget shows, handed over by the fetch task.
+    ///
+    /// This design has no weather widget, so it does nothing.
+    pub fn set_forecast(&mut self, forecast: WeatherForecast) {
+        let _ = forecast;
     }
 
     /// True when something changed and the panel needs repainting.

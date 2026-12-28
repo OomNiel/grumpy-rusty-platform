@@ -21,6 +21,7 @@
  */
 
 import { adcPinsForBoard, type AdcPinOption } from '../boards/adcPins';
+import type { BoardProfile } from '../boards/types';
 import { NAMED_STYLES, type StyleField } from './appearance';
 import type { FontSupport } from './fonts';
 import type { DesignerActionId } from './protocol';
@@ -363,6 +364,16 @@ export interface KdlWidgetSpec {
      * The text is the reason, and it is shown to the user. See `NOTES.md` §100 for the evidence.
      */
     unavailable?: string;
+    /**
+     * The board kinds this widget is offered on; absent means every board.
+     *
+     * The weather widget fetches its forecast over HTTPS on the board, which needs the Wi-Fi radio and the
+     * heap allocator the TLS client runs on. The ESP32 family has both; the RP boards carry the radio but no
+     * allocator, so the widget is ESP-only. On any other board the Toolbox lists it greyed out with the
+     * reason -- the same treatment `unavailable` gets -- and validation refuses a design that contains one,
+     * so a board switched after the widget was placed cannot strand it.
+     */
+    boardKinds?: readonly BoardProfile['kind'][];
     props: readonly KdlProperty[];
     events: readonly DesignerEvent[];
     /**
@@ -1051,6 +1062,53 @@ export const KDL_WIDGETS: readonly KdlWidgetSpec[] = [
         ],
     },
     {
+        tag: 'yr_weather',
+        aliases: ['yr-weather', 'weather'],
+        label: 'Weather (YR)',
+        category: 'value',
+        // The fetch happens on the board over Wi-Fi, which needs the ESP32's radio and heap allocator; the
+        // RP boards have the radio but no allocator, so the widget is offered on ESP32 boards only.
+        boardKinds: ['esp'],
+        note:
+            'A weather forecast the board fetches from the YR (api.met.no locationforecast) service over ' +
+            'Wi-Fi at boot and every twenty minutes, and keeps as data. Place up to nine readings -- ' +
+            'condition, precipitation, wind, temperature, feels-like, humidity, pressure, sunrise and ' +
+            'sunset -- on the widget\'s face as individually drawn items; "Fetch Forecast" shows today\'s ' +
+            'readings here from this PC before anything is flashed. The location is the design\'s: latitude, ' +
+            'longitude and altitude are read at run time by the generated weather module, which asks for ' +
+            'that exact point.',
+        defaultSize: { width: 140, height: 90 },
+        props: [
+            // The fetch location. South is negative latitude, east is positive longitude; George,
+            // Western Cape is about -33.96, 22.46 at roughly 200 m. The generated weather module reads
+            // these at run time, so they are the design's to set.
+            { name: 'lat', kind: 'float', label: 'Latitude', defaultValue: -33.96, min: -90, max: 90 },
+            { name: 'lon', kind: 'float', label: 'Longitude', defaultValue: 22.46, min: -180, max: 180 },
+            { name: 'alt', kind: 'int', label: 'Altitude (m)', defaultValue: 200, min: -400, max: 9000 },
+            // The face of the card's text. Optional so a weather widget placed before this field
+            // existed keeps validating and the crate's own default stands until one is chosen.
+            { name: 'font', kind: 'font', label: 'Font', defaultValue: '', optional: true },
+            ...APPEARANCE_BLOCK,
+        ],
+        fontSupport: 'style',
+        // The canvas draws a themed panel and the design's placed forecast items beside it; the board
+        // paints its own card face from the forecast its weather module fetches.
+        draws: 'panel',
+        events: [],
+        // The design-time preview: fetch the forecast for this location from this PC, once, so a
+        // location can be checked before a flash. The board does its own fetch over Wi-Fi; this is the
+        // PC's half (see `fetchYrForecast` in `editor.ts`).
+        actions: [
+            {
+                id: 'fetchYrForecast',
+                label: 'Fetch Forecast',
+                help:
+                    'Asks the YR service (api.met.no) for the forecast at this widget\'s location from this ' +
+                    'computer and reports what came back. Needs an internet connection, not a board.',
+            },
+        ],
+    },
+    {
         tag: 'keypad',
         aliases: [],
         label: 'Touch keypad',
@@ -1608,6 +1666,48 @@ export function toolboxOffers(tag: string): boolean {
     );
 }
 
+/** Friendly names for the two board kinds, for the "only available on ..." sentence below. */
+const BOARD_KIND_NAMES: Record<BoardProfile['kind'], string> = {
+    esp: 'ESP32',
+    rp: 'Raspberry Pi Pico',
+};
+
+/**
+ * Why this widget cannot be used on this board, when its `boardKinds` exclude the board.
+ *
+ * Undefined when the widget is allowed everywhere (no `boardKinds`), when the board's kind is listed, or
+ * when the board is unknown -- a design whose board is not in the catalogue is not this gate's to judge.
+ */
+export function boardGateReason(
+    spec: KdlWidgetSpec,
+    board: BoardProfile | undefined,
+): string | undefined {
+    if (spec.boardKinds === undefined || board === undefined || spec.boardKinds.includes(board.kind)) {
+        return undefined;
+    }
+    const kinds = spec.boardKinds.map((kind) => `${BOARD_KIND_NAMES[kind]} boards`).join(' or ');
+    return `${spec.label} is only available on ${kinds}; ${board.name} is not one.`;
+}
+
+/**
+ * Widgets the catalogue holds but this board cannot use, with the reason -- the board-aware twin of
+ * `unavailableCppWidgets`. The Toolbox lists each one greyed out, so a person reaching for the weather on
+ * a Pico gets the sentence rather than a gap in the toolbox.
+ */
+export function boardGatedWidgets(board: BoardProfile | undefined): { tag: string; reason: string }[] {
+    if (board === undefined) {
+        return [];
+    }
+    const gated: { tag: string; reason: string }[] = [];
+    for (const spec of KDL_WIDGETS) {
+        const reason = boardGateReason(spec, board);
+        if (reason !== undefined) {
+            gated.push({ tag: spec.tag, reason });
+        }
+    }
+    return gated;
+}
+
 /** The widgets, grouped for the Toolbox, in catalogue order and without the empty groups. */
 export function toolboxGroups(): { category: KdlCategory; label: string; widgets: KdlWidgetSpec[] }[] {
     const categories: KdlCategory[] = ['text', 'input', 'value', 'container', 'media', 'shape'];
@@ -1869,6 +1969,9 @@ const TAG_PROPERTY_HELP: Record<string, string> = {
     'icon.align': 'Where the glyph sits inside the box',
     'mesh.color': 'Base colour of the model',
     'line.color': 'Colour of the line',
+    'yr_weather.lat': 'North-south position of the point the forecast is asked for; south is negative',
+    'yr_weather.lon': 'East-west position of the point the forecast is asked for; east is positive',
+    'yr_weather.alt': 'Height above sea level in metres at the point the forecast is asked for',
 };
 
 /** One line of help per widget, shown as a tooltip in the Toolbox. */
@@ -1890,6 +1993,7 @@ const WIDGET_HELP: Record<string, string> = {
     scale: 'A gauge, as a dial or a bar',
     arc: 'A sweeping arc',
     busy_wheel: 'A spinner for work in progress',
+    yr_weather: 'Today and tomorrow for a place you name, with up to nine readings placed on its face',
     chart: 'A filled graph of a series of values',
     status_bar: 'A strip with a clock',
     content_indicator: 'Dots showing where you are in a set',

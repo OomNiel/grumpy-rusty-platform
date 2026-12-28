@@ -46,6 +46,7 @@ pub mod status_bar;
 pub mod table;
 pub mod timeline;
 pub mod wearable;
+pub mod yr_weather;
 
 pub use segmented::{
     encode_14seg, encode_7seg, SegmentStyle, SevenSegmentDisplay, SEG_14_A1, SEG_14_A2, SEG_14_B,
@@ -89,6 +90,7 @@ pub use wearable::{
     ActionBarSlot, ActionBarWidget, ContentIndicatorDirection, ContentIndicatorWidget,
     CrumbsIndicatorWidget, SelectionWidget,
 };
+pub use yr_weather::{DayForecast, Sky, WeatherField, WeatherFieldKind, WeatherForecast, YrWeatherWidget};
 
 pub const TEXTAREA_CAPACITY: usize = 128;
 
@@ -586,6 +588,13 @@ pub enum WidgetKind<'a> {
     /// ticks, exactly as it would set a slider's value.
     #[cfg(feature = "rich-widgets")]
     Clock(clock::ClockWidget),
+    /// A weather forecast the board fetched over Wi-Fi, held as data and drawn as a card.
+    ///
+    /// The application (or the generated `weather` module) sets the forecast and the widget draws its
+    /// face from it. The forecast is owned and `Copy`, because a fetch builds it from a JSON body that
+    /// no longer exists by the time it is stored.
+    #[cfg(feature = "rich-widgets")]
+    YrWeather(yr_weather::YrWeatherWidget),
     /// A touch keypad: a one-line entry box and the key grid beneath it.
     ///
     /// The whole keypad is one widget, so its modes, Shift and the line being typed live in one
@@ -1457,6 +1466,8 @@ impl<'a> WidgetNode<'a> {
             } => render_slider(ctx, rect, value, min, max, knob_w, self.style, state),
             #[cfg(feature = "rich-widgets")]
             WidgetKind::Clock(clock) => clock.render(ctx, rect, self.style, state),
+            #[cfg(feature = "rich-widgets")]
+            WidgetKind::YrWeather(weather) => weather.render(ctx, rect, self.style, state),
             #[cfg(feature = "rich-widgets")]
             WidgetKind::Keypad(pad) => pad.render(ctx, rect, self.style, state),
             #[cfg(feature = "rich-widgets")]

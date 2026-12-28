@@ -38,8 +38,12 @@ embedded-gui = { version = "0.2.7", default-features = false, features = ["rich-
 rusty-gui-widgets = { path = "codegen/rusty-gui-widgets", default-features = false }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32", "wifi", "log-04", "unstable"] }
 esp-alloc = { version = "0.11.0", features = ["esp32"] }
-embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "dns", "udp"] }
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "dns", "udp", "tcp"] }
 embassy-sync = "0.8.0"
+embedded-io-async = "0.7.0"
+micromath = "2.2.0"
+reqwless = { version = "0.14", features = ["alloc", "log"] }
+der = { version = "0.8", default-features = false, features = ["derive", "oid", "time", "heapless"] }
 
 # Vendored alongside every Designer project (see crates/ in this extension): the shapes widget crate, the
 # codegen fork that emits add_custom_widget calls for shapes instead of add_panel/add_spacer stubs, and the

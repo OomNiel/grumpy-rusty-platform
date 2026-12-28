@@ -25,6 +25,7 @@ import {
     widgetViewId,
 } from './model';
 import { widgetSpec } from './catalog';
+import { weatherFieldRowHeight, weatherFieldTextScale } from './weatherFields';
 import type { Rect } from './grid';
 
 /** The eight resize handles, named by the corner or edge they sit on. */
@@ -57,6 +58,14 @@ export interface Target {
     id: string;
     /** Present when the click was on one of the selected widget's resize handles. */
     handle?: Handle;
+    /**
+     * Present when the click was on a placed forecast item of a selected weather widget.
+     *
+     * Items are tested after the box handles -- a corner handle sitting over an item still means
+     * "resize the widget" -- and before the widget body, so a click on an item drags the item.
+     * Topmost wins: the last-placed item of an overlapping pair is the one under the pointer.
+     */
+    field?: string;
     /**
      * Present when the click was on one of a selected triangle's vertex handles.
      *
@@ -135,6 +144,27 @@ export function hitTest(
             for (const centre of handleCentres(selected)) {
                 if (hits(centre, x, y, Math.floor(HANDLE_SIZE / 2))) {
                     return { id: selected.id, handle: centre.handle };
+                }
+            }
+            // A selected weather widget's placed forecast items, topmost first: an item's box is its
+            // icon square plus the value line under it, the whole row the pointer can grab.
+            if (selected.tag === 'yr_weather') {
+                const fields = selected.fields ?? [];
+                for (let index = fields.length - 1; index >= 0; index -= 1) {
+                    const item = fields[index];
+                    if (item === undefined) {
+                        continue;
+                    }
+                    const left = selected.x + item.x;
+                    const top = selected.y + item.y;
+                    if (
+                        x >= left &&
+                        x < left + item.size &&
+                        y >= top &&
+                        y < top + weatherFieldRowHeight(item.size, weatherFieldTextScale(item))
+                    ) {
+                        return { id: selected.id, field: item.field };
+                    }
                 }
             }
         }

@@ -11,7 +11,7 @@ use crate::{
     widgets::{KeypadWidget, 
         CarouselSpec, ChartMode, CheckboxLabelPosition, ClockWidget, CompositeIconSpec, KeyboardLayout,
         MenuCell, NotificationLevel, RollerSelection, ScaleMode, StatusBarConfig, StatusBarText,
-        SurfaceState, WidgetKind,
+        SurfaceState, WidgetKind, YrWeatherWidget,
     },
 };
 use embedded_graphics_core::pixelcolor::{Rgb565, WebColors};
@@ -446,6 +446,37 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
         S: Into<WidgetStyle>,
     {
         self.add_widget(rect, WidgetKind::Clock(clock), style)
+    }
+
+    /// A weather widget with no forecast yet, in this fork's colours.
+    ///
+    /// The widget holds a forecast, not a running fetch: the application (or the generated `weather`
+    /// module) sets the forecast as it lands, the same way it sets a clock's time. It paints its panel
+    /// and, once a forecast has landed, the card's icon and readings.
+    #[cfg(feature = "rich-widgets")]
+    pub fn add_yr_weather<S>(
+        &mut self,
+        rect: Rect,
+        style: S,
+    ) -> Result<WidgetId, GuiError>
+    where
+        S: Into<WidgetStyle>,
+    {
+        self.add_yr_weather_styled(rect, YrWeatherWidget::new(), style)
+    }
+
+    /// A weather widget with a forecast the design already has.
+    #[cfg(feature = "rich-widgets")]
+    pub fn add_yr_weather_styled<S>(
+        &mut self,
+        rect: Rect,
+        weather: YrWeatherWidget,
+        style: S,
+    ) -> Result<WidgetId, GuiError>
+    where
+        S: Into<WidgetStyle>,
+    {
+        self.add_widget(rect, WidgetKind::YrWeather(weather), style)
     }
 
     /// A touch keypad, in text mode and this fork's colours.

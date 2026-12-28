@@ -484,6 +484,54 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                     date_box_radius, opacity, st
                 );
             }
+            WidgetDef::YrWeather { style, fields, .. } => {
+                // The widget holds a forecast the board fetches, not a running fetch: the application
+                // (or the generated `weather` module) sets the forecast as it lands, the way it sets a
+                // clock's time. The design's placed readings travel into the widget so the board paints
+                // each one where the canvas put it, in its own colour; a design that placed none keeps
+                // the plain card face. The location lives in the design and the `weather` module reads
+                // it, so the builder needs no coordinates here.
+                let st = style_expr(style.as_deref(), "Style::panel()");
+                if fields.is_empty() {
+                    let _ = writeln!(
+                        &mut out,
+                        "        let {} = gui.add_yr_weather_styled(cells[{}], YrWeatherWidget::new(), {})?;",
+                        var_name, idx, st
+                    );
+                } else {
+                    let _ = writeln!(
+                        &mut out,
+                        "        let mut {}_weather = YrWeatherWidget::new();",
+                        var_name
+                    );
+                    let _ = writeln!(&mut out, "        {}_weather.set_fields(&[", var_name);
+                    for field in fields {
+                        if let Some(variant) = weather_field_variant(&field.field) {
+                            let scale = if (field.text_scale - 1.0).abs() > 0.0001 {
+                                format!(".with_text_scale({})", float_literal(field.text_scale))
+                            } else {
+                                String::new()
+                            };
+                            let _ = writeln!(
+                                &mut out,
+                                "            WeatherField::new(WeatherFieldKind::{}, {}, {}, {}, {}){},",
+                                variant,
+                                field.x,
+                                field.y,
+                                field.size,
+                                rgb565_expr(&field.color),
+                                scale
+                            );
+                        }
+                    }
+                    let _ = writeln!(&mut out, "        ]);");
+                    let _ = writeln!(
+                        &mut out,
+                        "        let {} = gui.add_yr_weather_styled(cells[{}], {}_weather, {})?;",
+                        var_name, idx, var_name, st
+                    );
+                }
+            }
             WidgetDef::Dropdown {
                 options,
                 selected,
@@ -1969,6 +2017,22 @@ fn label_position_variant(name: &str) -> &'static str {
 }
 
 /// The colour a design named, or the numeric literal the runtime used to hard-code for this field.
+/// The `WeatherFieldKind` variant for a design's reading id, or `None` for an unknown one.
+fn weather_field_variant(id: &str) -> Option<&'static str> {
+    match id {
+        "condition" => Some("Condition"),
+        "precipitation" => Some("Precipitation"),
+        "wind" => Some("Wind"),
+        "temperature" => Some("Temperature"),
+        "feels_like" => Some("FeelsLike"),
+        "humidity" => Some("Humidity"),
+        "pressure" => Some("Pressure"),
+        "sunrise" => Some("Sunrise"),
+        "sunset" => Some("Sunset"),
+        _ => None,
+    }
+}
+
 fn rgb565_or(token: &Option<String>, default: &str) -> String {
     match token {
         Some(value) => rgb565_expr(value),

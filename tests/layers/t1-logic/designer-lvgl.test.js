@@ -483,14 +483,18 @@ test('the numerals sit on their marks, with no half-a-font nudge', () => {
 const UNDRAWABLE_CPP = Object.keys(UNAVAILABLE_CPP);
 
 test('a C++ project is told which widgets its language cannot draw, in words', () => {
-    // The list lives beside the emitter's coverage, so the toolbox and the generated code cannot disagree. One
-    // entry today: LVGL has no 3D rasteriser, so a mesh would be an empty box.
-    equal(UNDRAWABLE_CPP.join(','), 'mesh', 'the mesh is the one gap');
+    // The list lives beside the emitter's coverage, so the toolbox and the generated code cannot disagree.
+    // Two entries today: LVGL has no 3D rasteriser, so a mesh would be an empty box; and the weather widget's
+    // forecast is fetched and held by the Rust weather module, which has no C++ counterpart.
+    equal(UNDRAWABLE_CPP.join(','), 'mesh,yr_weather', 'the two gaps');
     const listed = unavailableCppWidgets();
-    equal(listed.length, 1, 'and it is sent to the panel as a table');
+    equal(listed.length, 2, 'and they are sent to the panel as a table');
     equal(listed[0].tag, 'mesh', 'under the tag the toolbox knows');
     contains(listed[0].reason, 'LVGL has no 3D rasteriser', 'with the reason, not just a refusal');
     contains(listed[0].reason, 'Rust option draws it', 'and where the person can get it');
+    equal(listed[1].tag, 'yr_weather', 'the weather widget too');
+    contains(listed[1].reason, 'Rust `yr_weather` widget', 'with the reason, not just a refusal');
+    contains(listed[1].reason, 'Rust option draws it', 'and where the person can get it');
 });
 
 test('every toolbox widget is drawn, or is on the list of ones that are not', () => {

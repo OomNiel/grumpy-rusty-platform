@@ -577,7 +577,17 @@ test('the Pico W radio leaves the network and powers down after the time is hand
 test('an ESP32 starts its radio only when the clock has no time, and disconnects it after', () => {
     const files = project('esp32-devkitc', 'designer');
     const main = files.get('src/main.rs');
-    contains(main, 'if ui::HAS_CLOCK && needs_time {', 'the radio is gated on the clock needing a time');
+    contains(
+        main,
+        'if (ui::HAS_CLOCK && needs_time) || ui::HAS_WEATHER {',
+        'the radio is gated on the clock needing a time or a weather widget drawing the forecast',
+    );
+    contains(main, 'crate::weather::FORECAST.try_take()', 'the forecast is handed to the design');
     const net = `${files.get('src/net.rs') ?? ''}\n${files.get('src/esp_net.rs') ?? ''}`;
     contains(net, 'let _ = controller.disconnect_async().await;', 'the station is disconnected after the answer');
+    contains(
+        net,
+        'if !crate::ui::HAS_WEATHER && STOP_TIME.try_take().is_some() {',
+        'a weather design keeps the radio alive even after the host hands the time over, so the fetch runs',
+    );
 });

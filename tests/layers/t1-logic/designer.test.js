@@ -14,8 +14,9 @@
 const fs = require('fs');
 const path = require('path');
 const { test, ok, notOk, equal, contains, notContains, throws, compiled, repoRoot } = require('../../lib/harness');
-const { KDL_WIDGETS, EVENT_SPECS, DESIGNER_EVENTS, widgetSpec, widgetRaises, toolboxGroups, toolboxOffers, CATEGORY_LABELS, widgetAddressable, propertyHelp, widgetHelp } =
+const { KDL_WIDGETS, EVENT_SPECS, DESIGNER_EVENTS, widgetSpec, widgetRaises, toolboxGroups, toolboxOffers, CATEGORY_LABELS, widgetAddressable, propertyHelp, widgetHelp, boardGateReason, boardGatedWidgets } =
     compiled('designer/catalog');
+const { boardById } = compiled('boards/catalog');
 const { layoutToGrid, resolveGrid, trackSpec, describeGrid, GRID_FILLER } = compiled('designer/grid');
 const {
     DESIGNER_FILE_VERSION,
@@ -109,7 +110,7 @@ const UI_EVENT_VARIANTS = [
 ];
 
 /**
- * The thirty-one KDL tags `parse_widget` matches, from the same list the catalogue was built from. A tag missing
+ * The thirty-six KDL tags `parse_widget` matches, from the same list the catalogue was built from. A tag missing
  * here means the Toolbox is hiding a widget the crate supports; an extra one means it offers markup that will
  * not build.
  */
@@ -149,6 +150,7 @@ const PARSER_TAGS = [
     'triangle',
     'table',
     'text_lines',
+    'yr_weather',
 ];
 
 // ---------------------------------------------------------------- the catalogue
@@ -1515,6 +1517,9 @@ test('a triangle\'s six points are one group of optional properties', () => {
         'label', 'show_clock', 'clock_align', 'show_battery', 'battery_align', 'font_scale',
         'label_color', 'clock_color', 'battery_color', 'battery_pin', 'battery_scale',
     ];
+    // The weather widget gained its Font field after the widget itself existed, so the field is
+    // optional: a design placed before it keeps validating and the crate's default face stands.
+    const WEATHER_NAMES = ['font'];
     const optional = KDL_WIDGETS.flatMap((entry) => entry.props)
         .filter((property) => property.optional === true)
         .map((property) => property.name)
@@ -1530,10 +1535,11 @@ test('a triangle\'s six points are one group of optional properties', () => {
             ...CLOCK_DATE_NAMES,
             ...STATUS_BAR_NAMES,
             ...BUTTON_LABEL_NAMES,
+            ...WEATHER_NAMES,
         ]
             .sort()
             .join(','),
-        'the points, the superseded box size, the navigate target, the clock date fields, the status bar features and a button\'s per-state label colours are the only optional properties',
+        'the points, the superseded box size, the navigate target, the clock date fields, the status bar features, a button\'s per-state label colours and the weather widget\'s font are the only optional properties',
     );
 });
 
@@ -2120,4 +2126,41 @@ test('a status bar clock is fed the wall clock, without needing a Clock widget',
         emitUiRs(document(0, [hidden])).includes('set_status_bar_time'),
         'and nothing feeds it',
     );
+});
+
+// --- Board gating ------------------------------------------------------------------------------
+
+test('the weather widget is offered on ESP32 boards and gated on the rest', () => {
+    const weather = widgetSpec('yr_weather');
+    ok(weather !== undefined, 'the weather widget is in the catalogue');
+    equal(weather.boardKinds, ['esp'], 'it declares the boards that can host it');
+    const pico = boardById('pico2w');
+    const cyd = boardById('sunton-3248s035r');
+    ok(pico !== undefined, 'the Pico is in the board catalogue');
+    ok(cyd !== undefined, 'the CYD is in the board catalogue');
+    const reason = boardGateReason(weather, pico);
+    ok(reason !== undefined, 'a Pico cannot host it: the fetch needs the ESP32 radio and allocator');
+    contains(reason, 'Weather (YR)', 'and the reason names the widget');
+    contains(reason, 'ESP32 boards', 'the boards that can');
+    contains(reason, 'Raspberry Pi Pico 2 W', 'and the board that cannot');
+    equal(boardGateReason(weather, cyd), undefined, 'the CYD is an ESP32 board, so it hosts the widget');
+    equal(boardGateReason(weather, undefined), undefined, 'and an unknown board is not this gate to judge');
+});
+
+test('the toolbox lists what the board cannot host, with the reason', () => {
+    const gated = boardGatedWidgets(boardById('pico2w'));
+    equal(gated.map((entry) => entry.tag), ['yr_weather'], 'the weather widget is the one on a Pico');
+    contains(gated[0].reason, 'ESP32 boards', 'with the reason the toolbox shows');
+    equal(boardGatedWidgets(boardById('sunton-3248s035r')), [], 'an ESP32 board has nothing gated');
+    equal(boardGatedWidgets(undefined), [], 'and no board means no gate');
+});
+
+test('a design moved to a board that cannot host the weather widget explains itself', () => {
+    const doc = document(0, [widget('weather', 'yr_weather', { width: 140, height: 90 })]);
+    equal(validateDocument(doc).length, 0, 'on the CYD it is a valid design');
+    doc.boardId = 'pico2w';
+    const problems = validateDocument(doc);
+    equal(problems.length, 1, 'on a Pico it is refused');
+    contains(problems[0], 'weather', 'naming the widget');
+    contains(problems[0], 'Weather (YR) is only available on ESP32 boards', 'with the gate sentence');
 });

@@ -458,6 +458,48 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                     p.row
                 );
             }
+            WidgetDef::YrWeather {
+                id,
+                lat,
+                lon,
+                alt,
+                fields,
+                style,
+            } => {
+                let id_attr = id
+                    .as_ref()
+                    .map(|s| format!(" id=\"{}\"", s))
+                    .unwrap_or_default();
+                let style_attr = style
+                    .as_ref()
+                    .map(|s| format!(" style=\"{}\"", s))
+                    .unwrap_or_default();
+                let fields_attr = if fields.is_empty() {
+                    String::new()
+                } else {
+                    let items = fields
+                        .iter()
+                        .map(|f| {
+                            let scale = if (f.text_scale - 1.0).abs() > 0.0001 {
+                                format!(",{}", f.text_scale)
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "{}:{},{},{},{}{}",
+                                f.field, f.x, f.y, f.size, f.color, scale
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    format!(" fields=\"{}\"", items)
+                };
+                let _ = writeln!(
+                    &mut out,
+                    "        yr_weather{} lat={} lon={} alt={}{}{} col={} row={}",
+                    id_attr, lat, lon, alt, fields_attr, style_attr, p.col, p.row
+                );
+            }
             WidgetDef::Slider {
                 id,
                 min,

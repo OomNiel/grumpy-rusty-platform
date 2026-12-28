@@ -60,6 +60,53 @@ fn get_bool_prop(node: &KdlNode, name: &str) -> Option<bool> {
     node.get(name).and_then(|v| v.as_bool())
 }
 
+/// The weather widget's placed readings, as `field:x,y,size,#rrggbb` items joined by semicolons.
+///
+/// Malformed items are skipped rather than refusing the whole design: a hand-edited markup should not
+/// lose its other items because one item's colour was mistyped. Bounds are clamped to what the
+/// renderer can draw.
+fn parse_weather_fields(text: &str) -> Vec<WeatherFieldDef> {
+    let mut fields = Vec::new();
+    for item in text.split(';') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((field, rest)) = item.split_once(':') else {
+            continue;
+        };
+        let field = field.trim();
+        if field.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = rest.split(',').map(|part| part.trim()).collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let (Ok(x), Ok(y), Ok(size)) = (
+            parts[0].parse::<i32>(),
+            parts[1].parse::<i32>(),
+            parts[2].parse::<u16>(),
+        ) else {
+            continue;
+        };
+        let text_scale = parts
+            .get(4)
+            .and_then(|part| part.parse::<f32>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.5, 4.0);
+        fields.push(WeatherFieldDef {
+            field: field.to_string(),
+            x: x.clamp(-32000, 32000),
+            y: y.clamp(-32000, 32000),
+            size: size.clamp(6, 64),
+            color: parts[3].to_string(),
+            text_scale,
+        });
+    }
+    fields
+}
+
 /// The path in a source written as `sd:NAME.BMP`, or `None` when the source is not one.
 ///
 /// The prefix is matched without regard to case. The catalogue writes `sd:` and a design usually follows it, but
@@ -638,6 +685,18 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
                 date_box_opacity,
                 style,
             }
+        }
+        "yr_weather" | "yr-weather" | "weather" => {
+            // The location lives in the design and the generated `weather` module reads it at run
+            // time. The defaults are George, Western Cape -- the place this widget was built for --
+            // so a hand-written widget that names no location still fetches something sensible.
+            let lat = get_f64_prop(node, "lat").unwrap_or(-33.96) as f32;
+            let lon = get_f64_prop(node, "lon").unwrap_or(22.46) as f32;
+            let alt = get_i64_prop(node, "alt").unwrap_or(200).clamp(-400, 9000) as i16;
+            let fields = get_string_prop(node, "fields")
+                .map(parse_weather_fields)
+                .unwrap_or_default();
+            WidgetDef::YrWeather { id, lat, lon, alt, fields, style }
         }
         "slider" => {
             let min = get_f64_prop(node, "min").unwrap_or(0.0) as f32;

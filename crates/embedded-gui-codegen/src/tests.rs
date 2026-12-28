@@ -127,6 +127,61 @@ fn roundtrips_carousel_icon_mesh_and_fonts() {
 }
 
 #[test]
+fn roundtrips_yr_weather_and_emits_its_builder() {
+    let kdl = r#"screen id="Weather" width=320 height=240 {
+    grid cols="1fr" rows="1fr" gap=0 padding=0 {
+        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 fields="condition:17,12,14,#e6edf3;wind:10,40,18,#ff0000,1.5" col=0 row=0
+    }
+}"#;
+    let screen = parse_kdl_screen(kdl).unwrap();
+
+    // The location and the placed readings reach the AST exactly as written.
+    match &screen.grid.children[0].1 {
+        WidgetDef::YrWeather { id, lat, lon, alt, fields, .. } => {
+            assert_eq!(id.as_deref(), Some("forecast"));
+            assert_eq!(*lat, -33.96f32);
+            assert_eq!(*lon, 22.46f32);
+            assert_eq!(*alt, 200);
+            assert_eq!(fields.len(), 2);
+            assert_eq!(fields[0].field, "condition");
+            assert_eq!((fields[0].x, fields[0].y, fields[0].size), (17, 12, 14));
+            assert_eq!(fields[0].color, "#e6edf3");
+            assert_eq!(fields[1].field, "wind");
+            assert_eq!(fields[1].color, "#ff0000");
+            assert_eq!(fields[1].text_scale, 1.5);
+        }
+        other => panic!("yr_weather did not parse into a YrWeather widget: {other:?}"),
+    }
+    assert_eq!(screen.grid.children[0].1.id().as_deref(), Some("forecast"));
+
+    // The markup survives a parse -> serialize -> parse round trip unchanged.
+    let reparsed = parse_kdl_screen(&serialize_kdl_screen(&screen)).unwrap();
+    assert_eq!(screen, reparsed);
+
+    // The emitter builds the widget with each placed reading in its own colour.
+    let generated = generate_rust_code(&screen);
+    assert!(generated.contains("weather.set_fields(&["));
+    assert!(generated.contains(
+        "WeatherField::new(WeatherFieldKind::Condition, 17, 12, 14, Rgb565::new("
+    ));
+    assert!(generated.contains("WeatherFieldKind::Wind"));
+    assert!(generated.contains("Rgb565::new(31, 0, 0)"));
+    assert!(generated.contains(".with_text_scale(1.5)"));
+
+    // A design that placed no readings keeps the plain empty-widget builder.
+    let bare = parse_kdl_screen(
+        r#"screen id="Weather" width=320 height=240 {
+    grid cols="1fr" rows="1fr" gap=0 padding=0 {
+        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 col=0 row=0
+    }
+}"#,
+    )
+    .unwrap();
+    let bare_code = generate_rust_code(&bare);
+    assert!(bare_code.contains("gui.add_yr_weather_styled(cells[0], YrWeatherWidget::new(),"));
+}
+
+#[test]
 fn generates_carousel_builder_calls() {
     let kdl = r#"screen id="Menu" width=96 height=64 {
     grid cols="1fr" rows="1fr" gap=0 padding=0 {

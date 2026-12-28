@@ -42,6 +42,17 @@ import {
 import { EVENT_SPECS, type DesignerEvent } from './catalog';
 import type { LcdRotation } from '../display/rotation';
 import type { Rect } from './grid';
+import {
+    type WeatherFieldId,
+    type WeatherFieldPlacement,
+    WEATHER_FIELD_DEFAULT_COLOR,
+    WEATHER_FIELD_DEFAULT_SIZE,
+    WEATHER_FIELD_DEFAULT_TEXT_SCALE,
+    WEATHER_FIELD_MAX_SIZE,
+    WEATHER_FIELD_MAX_TEXT_SCALE,
+    WEATHER_FIELD_MIN_SIZE,
+    WEATHER_FIELD_MIN_TEXT_SCALE,
+} from './weatherFields';
 
 export interface DesignerState {
     document: DesignerDocument;
@@ -214,6 +225,115 @@ export function moveWidget(state: DesignerState, id: string, x: number, y: numbe
     );
 }
 
+/**
+ * Places a forecast item on a weather widget, at a point relative to the widget's own top-left.
+ *
+ * Clamped inside the widget: an item belongs to the widget's face, and one dragged off it would be
+ * invisible with no way to get it back but the file. Adding the same field twice is refused -- the
+ * widget draws one of each, and a second entry would be a duplicate on the canvas and a validator
+ * complaint. Consecutive edits of the same item coalesce through the `field:` edit keys, so a drag
+ * is one undo step however many move events it produced.
+ */
+export function addWeatherField(state: DesignerState, id: string, field: WeatherFieldId, x: number, y: number): DesignerState {
+    return edit(state, undefined, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        const fields = widget.fields ?? [];
+        if (fields.some((item) => item.field === field)) {
+            return widget;
+        }
+        const item: WeatherFieldPlacement = {
+            field,
+            x: clamp(Math.round(x), 0, Math.max(0, widget.width - 1)),
+            y: clamp(Math.round(y), 0, Math.max(0, widget.height - 1)),
+            size: WEATHER_FIELD_DEFAULT_SIZE,
+            color: WEATHER_FIELD_DEFAULT_COLOR,
+            text_scale: WEATHER_FIELD_DEFAULT_TEXT_SCALE,
+        };
+        return { ...widget, fields: [...fields, item] };
+    }));
+}
+
+/** Patches one placed item, leaving the rest of the list and the widgets around it alone. */
+function patchWeatherField(
+    widget: DesignerWidget,
+    field: WeatherFieldId,
+    patch: Partial<WeatherFieldPlacement>,
+): DesignerWidget {
+    const fields = (widget.fields ?? []).map((item) => (item.field === field ? { ...item, ...patch } : item));
+    return { ...widget, fields };
+}
+
+/** Moves a placed item, keeping it inside the widget. Consecutive moves of one item are one undo step. */
+export function moveWeatherField(
+    state: DesignerState,
+    id: string,
+    field: WeatherFieldId,
+    x: number,
+    y: number,
+): DesignerState {
+    return edit(state, `fieldmove:${id}:${field}`, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        return patchWeatherField(widget, field, {
+            x: clamp(Math.round(x), 0, Math.max(0, widget.width - 1)),
+            y: clamp(Math.round(y), 0, Math.max(0, widget.height - 1)),
+        });
+    }));
+}
+
+/** Resizes a placed item's icon square, clamped to the same range the panel offers. */
+export function resizeWeatherField(state: DesignerState, id: string, field: WeatherFieldId, size: number): DesignerState {
+    return edit(state, `fieldsize:${id}:${field}`, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        return patchWeatherField(widget, field, {
+            size: clamp(Math.round(size), WEATHER_FIELD_MIN_SIZE, WEATHER_FIELD_MAX_SIZE),
+        });
+    }));
+}
+
+/** Sets a placed item's value-text magnification, clamped to the panel's range. */
+export function setWeatherFieldTextScale(
+    state: DesignerState,
+    id: string,
+    field: WeatherFieldId,
+    scale: number,
+): DesignerState {
+    return edit(state, `fieldtext:${id}:${field}`, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        const clamped = clamp(scale, WEATHER_FIELD_MIN_TEXT_SCALE, WEATHER_FIELD_MAX_TEXT_SCALE);
+        return patchWeatherField(widget, field, {
+            text_scale: Math.round(clamped * 100) / 100,
+        });
+    }));
+}
+
+/** Recolours a placed item. The panel's colour input fires once per pick, so no coalescing key. */
+export function setWeatherFieldColor(state: DesignerState, id: string, field: WeatherFieldId, color: string): DesignerState {
+    return edit(state, undefined, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        return patchWeatherField(widget, field, { color });
+    }));
+}
+
+/** Removes a placed item. Undo restores it, with its position, size and colour. */
+export function removeWeatherField(state: DesignerState, id: string, field: WeatherFieldId): DesignerState {
+    return edit(state, undefined, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather' || widget.fields === undefined) {
+            return widget;
+        }
+        return { ...widget, fields: widget.fields.filter((item) => item.field !== field) };
+    }));
+}
+
 /** Resizes a widget, refusing anything smaller than a pixel or outside the canvas. */
 export function resizeWidget(state: DesignerState, id: string, rect: Rect): DesignerState {
     const canvas = canvasOf(state.document);
@@ -315,10 +435,13 @@ export function duplicateWidget(state: DesignerState, id: string): DesignerState
  */
 function copyWidgetContents(
     source: DesignerWidget,
-): Pick<DesignerWidget, 'props' | 'events' | 'children'> {
+): Pick<DesignerWidget, 'props' | 'events' | 'children' | 'fields'> {
     return {
         props: { ...source.props },
         events: [...source.events],
+        // The placed forecast items nest one level, so a copy gets its own list of its own entries:
+        // dragging an item on the copy must not move it on the original.
+        fields: source.fields === undefined ? undefined : source.fields.map((item) => ({ ...item })),
         children:
             source.children === undefined
                 ? undefined

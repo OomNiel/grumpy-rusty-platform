@@ -143,6 +143,19 @@ function widgetLine(
         }
         parts.push(`${property.attribute ?? property.name}=${literal(value as string | number | boolean)}`);
     }
+    if (widget.tag === 'yr_weather' && (widget.fields ?? []).length > 0) {
+        // The placed readings travel to the board as one attribute: each item's id, position, icon
+        // size and colour. The crate parses the same list and draws each item where the canvas did.
+        const encoded = (widget.fields ?? [])
+            .map((field) => {
+                const text = field.text_scale !== undefined && field.text_scale !== 1
+                    ? `,${field.text_scale}`
+                    : '';
+                return `${field.field}:${field.x},${field.y},${field.size},${field.color}${text}`;
+            })
+            .join(';');
+        parts.push(`fields=${quote(encoded)}`);
+    }
     if (appearance !== undefined) {
         parts.push(`style=${literal(appearance)}`);
     }

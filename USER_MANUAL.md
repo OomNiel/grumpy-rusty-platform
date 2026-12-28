@@ -1,6 +1,6 @@
 # User Manual — Grumpy's Rusty Platform for VS Code
 
-Version 0.19.41 · Extension ID `grumpy.grumpy-rusty-platform`
+Version 0.19.48 · Extension ID `grumpy.grumpy-rusty-platform`
 
 This manual covers every feature of the extension. For the AI assist in depth, see also `AI_ASSIST.md`.
 
@@ -51,7 +51,7 @@ git clone https://github.com/OomNiel/grumpy-rusty-platform.git
 cd grumpy-rusty-platform
 npm install && npm run compile
 npx vsce package
-code --install-extension grumpy-rusty-platform-0.19.41.vsix
+code --install-extension grumpy-rusty-platform-0.19.48.vsix
 ```
 
 Requirements: VS Code ≥ 1.90.0, Rust toolchain (installed via the extension if missing), Node.js for building.
@@ -290,6 +290,21 @@ design.status_bar().set_time(hour, minute);         // 24-hour, e.g. after your 
 
 The label is copied into the bar's own 24-byte ASCII field, so a line built while the program runs needs no lifetime and no `unsafe`; it truncates to what fits. Setting the same text again is not a repaint. The clock is a separate text on the same bar, so changing the label never disturbs it — the generated module keeps the clock on the wall clock and the gauge on `BATTERY_PIN`, and your code can override either.
 
+### 10.5b The Weather widget
+
+The **Weather (YR)** widget shows a forecast for a place the design names. It is offered on **ESP32** Designer projects only: the board fetches its own forecast over HTTPS, which needs the radio and a heap allocator. The generated `src/weather.rs` asks the YR service (`api.met.no` `locationforecast`, plus its sunrise/sunset endpoint) at boot and then **every 20 minutes**, retrying after 30 seconds when a fetch fails, and keeps today and tomorrow as data. The design's **Latitude**, **Longitude** and **Altitude (m)** are baked into that module when the design is saved, so moving the forecast to another point is a rebuild; the Wi-Fi credentials come from the keyring at build time (§13). **Fetch Forecast** in the widget's actions asks the same service from this PC once, so a location and its readings can be checked before flashing.
+
+**Placing readings.** A widget's face is composed from up to nine readings — **Condition**, **Precipitation**, **Wind**, **Temperature**, **Feels like**, **Humidity**, **Pressure**, **Sunrise** and **Sunset** — added from the widget's item list. Each placed item is drawn as its icon with its value beneath it, and has its own:
+
+- **position** inside the widget (drag it on the canvas, or edit **X** / **Y**);
+- **icon size** in pixels (6–64);
+- **colour** (`#rrggbb`, used for both icon and value);
+- **Text x** — magnification of that item's value text relative to the widget's font, from `0.5` to `4` (default `1`, stepped in `0.25` by the panel), so one reading can be larger or smaller than the rest without changing the widget font.
+
+The widget's **Font** is the face every placed value uses. Values carry no degree glyph — ASCII fonts have none — so temperatures read as `21 C`. Before the first forecast arrives each value is a dash (`--:--` for sunrise and sunset); a design with no placed readings draws the widget's default card face instead, with its cloud icon and placeholder rows.
+
+**Markup and the board.** Placed items travel through `src/ui.kdl` in the widget's `fields` attribute as `fields="condition:17,12,14,#e6edf3;wind:10,40,18,#ff0000,1.5"` — `id:x,y,size,#rrggbb`, with an optional fifth `text_scale` written only when it is not `1`. The codegen parses it into `WeatherField::new(...)` calls (plus `.with_text_scale(...)` when set), and the board's `YrWeatherWidget` draws each item at its position and size in its own colour, clipping scaled text to the widget. The generated `ui.rs` declares `HAS_WEATHER` and exposes `set_forecast`; `main.rs` hands the fetched forecast to the design as it arrives and the board repaints with the real readings.
+
 ### 10.6 Touch, SD, backlight
 
 - **Touch:** enabling touch is required for interactive widgets; the designer flips it on when you drop an interactive widget (rebuild needed).
@@ -349,6 +364,7 @@ Designer shows **SD** switch in control bar for Sunton CYD (only board with a ca
 - The credentials are kept in the editor's keyring, never in a settings file and never in the project tree.
 - They are **read at build time**: the generated code has `option_env!("WIFI_SSID")` and friends, and the extension passes the stored values to the *cargo* process when **it** builds, flashes or debugs. So a build made in a plain terminal, or one whose environment lacks them, ships the placeholders — the log then shows `clock: joining YOUR_WIFI_SSID` and `association failed … NoAccessPointFound`, and the clock keeps printing `TIME?` because no time ever arrives. Build and Flash from the extension (or export `WIFI_SSID` / `WIFI_PASSWORD` yourself) after setting them.
 - A static address is optional (`a.b.c.d/prefix` plus the router); leaving it empty uses DHCP. `TZ_OFFSET_MINUTES` in `.cargo/esp-config.toml` turns the UTC answer into the time on the glass.
+- The Weather widget's board-side fetch uses these same credentials and the same Wi-Fi link (see §10.5b).
 
 ---
 

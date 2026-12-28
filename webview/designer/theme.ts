@@ -33,6 +33,7 @@ import type { DesignerWidget } from '../../src/designer/model';
 import { triangleBoxOf, triangleVertices } from '../../src/designer/model';
 import { VERTEX_HANDLE_SIZE, vertexHandles } from '../../src/designer/hit';
 import { previewImage, previewWidget } from './preview';
+import { paintWeatherField } from './forecast';
 import { bitmapFor } from './bitmaps';
 
 export interface Palette {
@@ -343,6 +344,14 @@ export function drawWidget(
             context.font = '11px sans-serif';
             context.textBaseline = 'middle';
             context.fillText(labelOf(widget), x + LABEL_INSET + 2, y + height / 2, width - 8);
+        }
+
+        if (widget.tag === 'yr_weather') {
+            // The placed forecast items are the widget's own face, drawn inside the clip above in the
+            // design's order. They ride along with the widget because their coordinates are the widget's.
+            for (const item of widget.fields ?? []) {
+                paintWeatherField(context, widget, item);
+            }
         }
 
         context.restore();

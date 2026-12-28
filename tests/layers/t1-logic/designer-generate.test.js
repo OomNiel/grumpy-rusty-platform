@@ -264,3 +264,65 @@ test('a widget the generated code cannot name is reported if it is asked to rais
     });
     equal(missingFromGeneratedCode(document).length, 0, 'a spacer with no events is fine');
 });
+
+// ---------------------------------------------------------------- the weather widget's runtime
+
+test('a design with a weather widget generates a fetch every twenty minutes for its point', () => {
+    const { emitWeatherRs, weatherLocationOf } = compiled('generate/esp-weather');
+    const { designHasWeather } = compiled('designer/generate');
+    const { initialState, addWidget, setProperty, addWeatherField, setWeatherFieldTextScale } = compiled('designer/state');
+    const { emitKdl } = compiled('designer/kdl');
+
+    const plain = starterDocument({ ...CYD, rotation: 3 });
+    notOk(designHasWeather(plain), 'the starter design has no weather widget');
+    equal(weatherLocationOf(plain), undefined, 'so it has no forecast point');
+    const stub = emitWeatherRs(plain);
+    contains(stub, 'pub static FORECAST', 'the stub still names the signal main.rs reads');
+    contains(stub, 'pub async fn fetch_task', 'and the task net.rs spawns');
+    contains(stub, 'This design has no weather widget', 'and says why it does nothing');
+
+    let state = addWidget(initialState(plain), 'yr_weather', 0, 0);
+    state = setProperty(state, 'yr_weather', 'lat', -33.96);
+    state = setProperty(state, 'yr_weather', 'lon', 22.46);
+    state = setProperty(state, 'yr_weather', 'alt', 200);
+    state = addWeatherField(state, 'yr_weather', 'temperature', 24, 40);
+    state = setWeatherFieldTextScale(state, 'yr_weather', 'temperature', 1.5);
+    const document = state.document;
+    ok(designHasWeather(document), 'a placed weather widget is seen by the generator');
+
+    const rust = emitUiRs(document);
+    contains(rust, 'pub const HAS_WEATHER: bool = true;', 'the firmware knows to join Wi-Fi for it');
+    contains(rust, 'pub fn set_forecast(&mut self, forecast: WeatherForecast)', 'and has a method to hand the forecast over');
+    contains(rust, '.set_forecast(self.widgets.', 'which targets the placed widget');
+    const kdl = emitKdl(document);
+    contains(
+        kdl,
+        'fields="temperature:24,40,14,#e6edf3,1.5"',
+        'the placed reading travels to the board with its position, size and colour',
+    );
+
+    const weather = emitWeatherRs(document);
+    equal(weatherLocationOf(document)?.lat, -33.96, 'the location comes from the widget');
+    contains(weather, 'REFRESH_INTERVAL_SECS: u64 = 1200', 'the fetch repeats every twenty minutes');
+    contains(weather, 'const LAT: f32 = -33.96;', 'the latitude is baked from the design');
+    contains(weather, 'const LON: f32 = 22.46;', 'and the longitude');
+    contains(weather, 'const ALT: i16 = 200;', 'and the altitude');
+    contains(weather, 'api.met.no', 'it asks the YR service');
+    contains(weather, 'TlsVerify::None', 'over an encrypted TLS connection');
+    notContains(weather, 'This design has no weather widget', 'it is the real fetcher, not the stub');
+});
+
+test('an ESP designer project carries the weather module and its HTTPS dependencies', () => {
+    const { generateProjectFiles } = compiled('generate/files');
+    const { BOARDS } = compiled('boards/catalog');
+    const board = BOARDS.find((candidate) => candidate.id === 'sunton-3248s035r');
+    const files = generateProjectFiles({ board, projectName: 'weather-app', template: 'designer' });
+    const byPath = new Map(files.map((file) => [file.path, file.content]));
+    contains(byPath.get('src/weather.rs') ?? '', 'This design has no weather widget', 'starts as the no-op module');
+    const cargo = byPath.get('Cargo.toml') ?? '';
+    contains(cargo, 'reqwless', 'the HTTPS client is in the manifest');
+    contains(cargo, 'embedded-io-async', 'with the async IO traits it reads through');
+    contains(cargo, '"tcp"', 'and embassy-net is built with TCP');
+    contains(byPath.get('src/main.rs') ?? '', 'mod weather;', 'the module is declared');
+    contains(byPath.get('src/net.rs') ?? '', 'crate::weather::fetch_task', 'and the network task spawns it');
+});

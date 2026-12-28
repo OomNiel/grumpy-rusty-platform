@@ -97,7 +97,7 @@ function lerp565(a: Rgb565, b: Rgb565, alpha: number): Rgb565 {
 }
 
 /** `#rrggbb` as the crate's own 5/6/5 reduction (`parser.rs:970-985`), for a colour the design stores. */
-function fromHex(hex: string): Rgb565 | undefined {
+export function fromHex(hex: string): Rgb565 | undefined {
     const match = /^#([0-9a-fA-F]{6})$/.exec(hex);
     const digits = match?.[1];
     if (digits === undefined) {
@@ -1059,6 +1059,8 @@ export interface CrateTextOptions {
     /** `TextStyle::line_spacing`; the crate's default is 1 (spec 1.5, `render/text_style.rs:79`). */
     readonly lineSpacing?: number;
     readonly wrap?: 'none' | 'word' | 'character';
+    /** Magnification of the glyphs and their metrics; the crate's own default is 1. */
+    readonly scale?: number;
 }
 
 /** Rust's `.chars().count()`: characters, not UTF-16 units. */
@@ -1101,10 +1103,11 @@ function drawGlyph(
     font: string,
     colour: Rgb565,
     opacity: number,
+    textScale = 1,
 ): void {
     const scale = vectorScale(font);
     if (scale > 0) {
-        drawVectorGlyph(context, x, y, ch, scale, colour, opacity);
+        drawVectorGlyph(context, x, y, ch, scale * textScale, colour, opacity);
         return;
     }
     const rows = glyphRows(font, ch);
@@ -1116,15 +1119,36 @@ function drawGlyph(
             if (!bitSet(bits, columns, col)) {
                 continue;
             }
-            const px = x + col * block;
-            const py = y + row * block;
+            if (textScale === 1) {
+                const px = x + col * block;
+                const py = y + row * block;
+                if (opacity >= 255) {
+                    context.fillStyle = css(colour);
+                    context.fillRect(px, py, block, block);
+                } else {
+                    for (let dy = 0; dy < block; dy += 1) {
+                        for (let dx = 0; dx < block; dx += 1) {
+                            pixel(context, px + dx, py + dy, colour, opacity);
+                        }
+                    }
+                }
+                continue;
+            }
+            const x0 = col * block;
+            const y0 = row * block;
+            const px0 = x + Math.round(x0 * textScale);
+            const py0 = y + Math.round(y0 * textScale);
+            const px1 = x + Math.round((x0 + block) * textScale);
+            const py1 = y + Math.round((y0 + block) * textScale);
+            const width = Math.max(1, px1 - px0);
+            const height = Math.max(1, py1 - py0);
             if (opacity >= 255) {
                 context.fillStyle = css(colour);
-                context.fillRect(px, py, block, block);
+                context.fillRect(px0, py0, width, height);
             } else {
-                for (let dy = 0; dy < block; dy += 1) {
-                    for (let dx = 0; dx < block; dx += 1) {
-                        pixel(context, px + dx, py + dy, colour, opacity);
+                for (let dy = 0; dy < height; dy += 1) {
+                    for (let dx = 0; dx < width; dx += 1) {
+                        pixel(context, px0 + dx, py0 + dy, colour, opacity);
                     }
                 }
             }
@@ -1248,9 +1272,10 @@ export function drawCrateText(
     opts: CrateTextOptions = {},
 ): void {
     const metrics = glyphMetrics(font);
-    const advance = metrics.advance;
-    const lineHeight = metrics.lineHeight;
-    const lineSpacing = opts.lineSpacing ?? 1;
+    const textScale = opts.scale ?? 1;
+    const advance = metrics.advance * textScale;
+    const lineHeight = metrics.lineHeight * textScale;
+    const lineSpacing = (opts.lineSpacing ?? 1) * textScale;
     const opacity = opts.opacity ?? 255;
     const lines = wrapLines(text, opts.wrap ?? 'none', opts.width, advance);
     const totalHeight = lines.length * lineHeight + Math.max(0, lines.length - 1) * lineSpacing;
@@ -1275,7 +1300,16 @@ export function drawCrateText(
         }
         let cursor = left;
         for (const ch of line) {
-            drawGlyph(context, cursor, top + index * (lineHeight + lineSpacing), ch, font, colour, opacity);
+            drawGlyph(
+                context,
+                cursor,
+                top + index * (lineHeight + lineSpacing),
+                ch,
+                font,
+                colour,
+                opacity,
+                textScale,
+            );
             cursor += advance;
         }
     }
@@ -3836,6 +3870,40 @@ export interface PreviewOptions {
  * The caller must clip to the widget's own rect: `Block::render` does not clip itself (spec 3.1) and the
  * board's widget clip is its cell.
  */
+/**
+ * Weather (YR) (`widgets/yr_weather.rs`): the block, and before a fetch the placeholder dashes in the
+ * chosen font. The design's placed forecast items are drawn over this by the canvas (see forecast.ts),
+ * so the widget's own preview only draws the card when nothing is placed.
+ */
+function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidget, _state: VisualState): void {
+    const style = resolveVisual(designStyle(widget, stylePanel()), 'normal');
+    const rect = rectOf(widget);
+    drawBlock(context, rect, style);
+    if ((widget.fields ?? []).length > 0) {
+        return;
+    }
+    const content = rectInset(blockInner(rect, style), allEdges(3));
+    if (rectEmpty(content)) {
+        return;
+    }
+    const metrics = glyphMetrics(style.font);
+    const gap = 2;
+    const lines = ['--', 'Wind --', 'Rain --', 'Humidity --', 'Pressure --'];
+    const total = lines.length * metrics.lineHeight + (lines.length - 1) * gap;
+    let y = content.y + Math.floor(Math.max(0, content.h - total) / 2);
+    for (const line of lines) {
+        drawTextIn(
+            context,
+            { x: content.x, y, w: content.w, h: metrics.lineHeight },
+            line,
+            style.font,
+            style.text,
+            { align: 'center' },
+        );
+        y += metrics.lineHeight + gap;
+    }
+}
+
 export function previewWidget(
     context: CanvasRenderingContext2D,
     widget: DesignerWidget,
@@ -3909,6 +3977,9 @@ export function previewWidget(
             return true;
         case 'status_bar':
             previewStatusBar(context, widget, state);
+            return true;
+        case 'yr_weather':
+            previewWeather(context, widget, state);
             return true;
         case 'time_picker':
             previewTimePicker(context, widget, state);

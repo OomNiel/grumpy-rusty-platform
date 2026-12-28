@@ -1539,13 +1539,18 @@ function widgetLines(
 /**
  * The toolbox widgets a C++ project cannot draw, and the sentence a person gets when they hover one.
  *
- * LVGL has no 3D rasteriser, so a mesh is a rect of nothing on a C++ panel. Listing the tag in the toolbox with
- * this reason is the difference between a limitation and a bug -- and computing it here, next to
- * `SUPPORTED_TAGS`, keeps the emitter and the toolbox from disagreeing.
+ * A widget lands here when LVGL has no equivalent of what it is: a mesh needs a 3D rasteriser LVGL does not
+ * have, and the weather widget's forecast is fetched and held by the Rust weather module, which has no C++
+ * counterpart. Listing the tag in the toolbox with this reason is the difference between a limitation and a
+ * bug -- and computing it here, next to `SUPPORTED_TAGS`, keeps the emitter and the toolbox from disagreeing.
  */
 export const UNAVAILABLE_CPP: Readonly<Record<string, string>> = {
     mesh:
         'Not available in a C++ project: LVGL has no 3D rasteriser, so a mesh would be an empty box. ' +
+        'The Rust option draws it.',
+    yr_weather:
+        'Not available in a C++ project: the forecast is fetched and held by the Rust `yr_weather` widget ' +
+        'and the weather module generated for it, which LVGL has no equivalent of. ' +
         'The Rust option draws it.',
 };
 

@@ -101,6 +101,19 @@ pub enum PathVerbDef {
     Close,
 }
 
+/// One placed weather reading carried from the design's markup, relative to the widget's top-left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherFieldDef {
+    /// The reading's id (`condition`, `wind`, `temperature`, ...).
+    pub field: String,
+    pub x: i32,
+    pub y: i32,
+    pub size: u16,
+    pub color: String,
+    /// Magnification of the value text relative to the widget's font (`1.0` when omitted).
+    pub text_scale: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum WidgetDef {
@@ -225,6 +238,22 @@ pub enum WidgetDef {
         date_box_radius: u8,
         /// 0-100: `100` is an opaque fill, `0` leaves the box transparent.
         date_box_opacity: u8,
+        style: Option<String>,
+    },
+    /// A weather widget: a forecast the board fetches over Wi-Fi, held as data and drawn as a card.
+    ///
+    /// The location lives in the design (`lat`, `lon`, `alt`) and the generated `weather` module reads
+    /// it at run time, so the fetch knows where to ask.
+    YrWeather {
+        id: Option<String>,
+        /// Latitude in degrees, south negative (George, Western Cape is about -33.96).
+        lat: f32,
+        /// Longitude in degrees, east positive (George is about 22.46).
+        lon: f32,
+        /// Elevation above sea level in metres, for the YR altitude correction.
+        alt: i16,
+        /// The design's placed readings: position, icon size and colour, in drawing order.
+        fields: Vec<WeatherFieldDef>,
         style: Option<String>,
     },
     Slider {
@@ -532,6 +561,7 @@ impl WidgetDef {
             | WidgetDef::Checkbox { id, .. }
             | WidgetDef::Slider { id, .. }
             | WidgetDef::Clock { id, .. }
+            | WidgetDef::YrWeather { id, .. }
             | WidgetDef::Keypad { id, .. }
             | WidgetDef::Dropdown { id, .. }
             | WidgetDef::Roller { id, .. }

@@ -16,6 +16,7 @@ import type { DesignerImageAsset } from './imageAssets';
 import type { DesignerDocument } from './model';
 import type { PanelWiring, WiringProblem } from '../boards/panels';
 import type { DesignerEvent } from './catalog';
+import type { YrForecastReport } from './yrForecast';
 
 /** Everything the panel needs to draw itself, sent once when it is ready and again on every change. */
 export interface DesignerInit {
@@ -152,6 +153,13 @@ export interface DesignerReport {
      * wiring with an error is refused, and the numbers come back as the file holds them.
      */
     hardware?: DesignerHardware;
+    /**
+     * The forecast the weather widget's fetch just brought back, for the canvas to draw.
+     *
+     * Sent with the fetch's report so the placed items show today's readings; absent on every other
+     * report and on a failed fetch, where the items keep their dashes.
+     */
+    forecast?: YrForecastReport;
 }
 
 /** What the Hardware panel draws: the wiring, what is wrong with it, and where it is going. */
@@ -354,10 +362,26 @@ export type DesignerActionId =
      * the host's half (see `../flash/clockHost`). It holds the port, so Monitor cannot run beside it,
      * and it is offered from the clock's pane because that is the widget the answer is for.
      */
-    | 'serveClockTime';
+    | 'serveClockTime'
+    /**
+     * Fetch a YR forecast for the weather widget's location from this PC, once.
+     *
+     * The board fetches its own forecast over Wi-Fi at boot and every twenty minutes; this is the
+     * design-time preview -- it asks api.met.no from the machine the designer runs on and reports the
+     * forecast it got back, so a location can be checked before a flash. It needs no board and no
+     * port: the PC is the one with the internet route to the API.
+     */
+    | 'fetchYrForecast';
 
 export type DesignerAction =
-    | { type: 'action'; action: DesignerActionId }
+    /**
+     * A widget's action button was pressed.
+     *
+     * `widgetId` is the widget that was pressed, when the action is about one widget's own data --
+     * the forecast fetch reads its location from the widget rather than from the design as a whole.
+     * The other actions ignore it; it is optional so their senders stay as small as they were.
+     */
+    | { type: 'action'; action: DesignerActionId; widgetId?: string }
     /**
      * A middle-click on a widget that has code behind it.
      *

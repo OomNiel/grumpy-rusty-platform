@@ -23,6 +23,9 @@ mod ui_handlers;
 // Where the time comes from when no PC is listening on the cable.
 mod net;
 
+// The weather widget's data, when the design places one.
+mod weather;
+
 // The battery ADC input, when the design's status bar selects one.
 mod battery;
 
@@ -254,9 +257,9 @@ pub async fn setup(spawner: Spawner) -> State {
     // itself is built on the first calibrated frame, so the value is kept here until there is one to tell.
     let wall_clock: Option<(u16, u8, u8, u8, u8, u8)> = rtc_datetime;
     let wall_clock_applied = false;
-    if ui::HAS_CLOCK && needs_time {
+    if (ui::HAS_CLOCK && needs_time) || ui::HAS_WEATHER {
         spawner.spawn(
-            crate::net::time_task(peripherals.WIFI).expect("the network time task is spawned exactly once"),
+            crate::net::time_task(peripherals.WIFI).expect("the network task is spawned exactly once"),
         );
     }
     // The battery input, when the design selected an ADC pin; battery.rs owns the ADC code.
@@ -383,6 +386,13 @@ async fn main(spawner: Spawner) -> ! {
             {
                 design.set_wall_datetime(year, month, day, hour, minute, second);
                 state.wall_clock_applied = true;
+            }
+        }
+        // The forecast the weather fetch task published. Only taken once the design exists, so a
+        // forecast that lands before the first frame waits for the widget that will show it.
+        if let Some(design) = Some(&mut state.screen) {
+            if let Some(forecast) = crate::weather::FORECAST.try_take() {
+                design.set_forecast(forecast);
             }
         }
         // A design with a clock and an RTC that has never been set: ask for the time once a second

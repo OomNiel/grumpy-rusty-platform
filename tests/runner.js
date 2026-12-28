@@ -10,9 +10,12 @@
  *   node tests/runner.js --e2e              # + real `cargo build` of a generated project
  *   node tests/runner.js --hil              # + real flash onto attached hardware
  *   node tests/runner.js --no-compile       # skip the tsc pre-step
+ *   node tests/runner.js --keep-output      # keep tests/out (build artefacts) for debugging
  *
  * Requires the compiled output in `out/`; the runner compiles unless --no-compile
- * so refactoring cannot leave stale JS behind.
+ * so refactoring cannot leave stale JS behind. The test-generated output under
+ * tests/out (cargo targets, e2e projects, firmware cache) is removed when the run
+ * finishes unless --keep-output is passed.
  */
 
 const fs = require('fs');
@@ -22,12 +25,21 @@ const harness = require('./lib/harness');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const LAYERS_DIR = path.join(__dirname, 'layers');
+const TEST_OUTPUT = path.join(__dirname, 'out');
 
 const ALWAYS = ['t1-logic', 't2-cli', 't3-golden'];
 const OPT_IN = { e2e: 't4-e2e', hil: 't5-hil' };
 
 function parseArgs(argv) {
-    const options = { layers: [...ALWAYS], file: undefined, compile: true, onlyLayers: false, e2e: false, hil: false };
+    const options = {
+        layers: [...ALWAYS],
+        file: undefined,
+        compile: true,
+        onlyLayers: false,
+        e2e: false,
+        hil: false,
+        keepOutput: false,
+    };
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
         if (arg === '--layer') {
@@ -41,6 +53,8 @@ function parseArgs(argv) {
             options.file = argv[++i];
         } else if (arg === '--no-compile') {
             options.compile = false;
+        } else if (arg === '--keep-output') {
+            options.keepOutput = true;
         } else if (arg === '--e2e') {
             options.e2e = true;
         } else if (arg === '--hil') {
@@ -73,8 +87,23 @@ function printHelp() {
   --e2e            include t4-e2e (real cargo build, slow, network)
   --hil            include t5-hil (real flash onto attached hardware)
   --no-compile     skip the tsc pre-step
+  --keep-output    keep tests/out after the run (default: delete it)
 
 Layers: ${[...ALWAYS, ...Object.values(OPT_IN)].join(', ')}`);
+}
+
+/** Removes the scratch output the test layers generated so it does not linger or bloat backups. */
+function removeTestOutput() {
+    if (!fs.existsSync(TEST_OUTPUT)) {
+        return;
+    }
+    const relative = path.relative(REPO_ROOT, TEST_OUTPUT).replace(/\\/g, '/');
+    try {
+        fs.rmSync(TEST_OUTPUT, { recursive: true, force: true });
+        console.log(`\nRemoved test output: ${relative}`);
+    } catch (error) {
+        console.warn(`\nCould not remove test output (${relative}): ${error.message}`);
+    }
 }
 
 function compile() {
@@ -130,64 +159,70 @@ async function main() {
     let skipped = 0;
     const failures = [];
 
-    for (const layer of options.layers) {
-        const files = discover(layer);
-        if (files.length === 0) {
-            continue;
-        }
-        console.log(`\n▸ ${layer}`);
-
-        for (const file of files) {
-            const relative = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
-            if (options.file && !relative.includes(options.file)) {
+    try {
+        for (const layer of options.layers) {
+            const files = discover(layer);
+            if (files.length === 0) {
                 continue;
             }
+            console.log(`\n▸ ${layer}`);
 
-            const record = harness.beginFile(relative, layer);
-            try {
-                require(file);
-            } catch (error) {
-                failed += 1;
-                failures.push({ name: `${relative} (failed to load)`, error });
-                console.log(`  ✗ ${relative} — failed to load: ${error.message}`);
-                continue;
-            }
-
-            for (const testCase of record.cases) {
-                if (testCase.skip) {
-                    skipped += 1;
-                    console.log(`  ○ ${testCase.name} — ${testCase.skip}`);
+            for (const file of files) {
+                const relative = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+                if (options.file && !relative.includes(options.file)) {
                     continue;
                 }
+
+                const record = harness.beginFile(relative, layer);
                 try {
-                    const returned = testCase.fn();
-                    if (returned && typeof returned.then === 'function') {
-                        await returned;
-                    }
-                    passed += 1;
-                    console.log(`  ✓ ${testCase.name}`);
+                    require(file);
                 } catch (error) {
-                    if (error instanceof harness.SkipSignal) {
+                    failed += 1;
+                    failures.push({ name: `${relative} (failed to load)`, error });
+                    console.log(`  ✗ ${relative} — failed to load: ${error.message}`);
+                    continue;
+                }
+
+                for (const testCase of record.cases) {
+                    if (testCase.skip) {
                         skipped += 1;
-                        console.log(`  ○ ${testCase.name} — ${error.message}`);
+                        console.log(`  ○ ${testCase.name} — ${testCase.skip}`);
                         continue;
                     }
-                    failed += 1;
-                    failures.push({ name: `${testCase.name} (${relative})`, error });
-                    console.log(`  ✗ ${testCase.name}`);
-                    console.log(`      ${String(error.message).split('\n').join('\n      ')}`);
+                    try {
+                        const returned = testCase.fn();
+                        if (returned && typeof returned.then === 'function') {
+                            await returned;
+                        }
+                        passed += 1;
+                        console.log(`  ✓ ${testCase.name}`);
+                    } catch (error) {
+                        if (error instanceof harness.SkipSignal) {
+                            skipped += 1;
+                            console.log(`  ○ ${testCase.name} — ${error.message}`);
+                            continue;
+                        }
+                        failed += 1;
+                        failures.push({ name: `${testCase.name} (${relative})`, error });
+                        console.log(`  ✗ ${testCase.name}`);
+                        console.log(`      ${String(error.message).split('\n').join('\n      ')}`);
+                    }
                 }
             }
         }
-    }
 
-    const elapsed = Date.now() - started;
-    console.log('');
-    if (failures.length > 0) {
-        console.log(`${failed} failed, ${passed} passed, ${skipped} skipped (${elapsed} ms)`);
-        process.exitCode = 1;
-    } else {
-        console.log(`${passed} passed, ${skipped} skipped (${elapsed} ms)`);
+        const elapsed = Date.now() - started;
+        console.log('');
+        if (failures.length > 0) {
+            console.log(`${failed} failed, ${passed} passed, ${skipped} skipped (${elapsed} ms)`);
+            process.exitCode = 1;
+        } else {
+            console.log(`${passed} passed, ${skipped} skipped (${elapsed} ms)`);
+        }
+    } finally {
+        if (!options.keepOutput) {
+            removeTestOutput();
+        }
     }
 }
 

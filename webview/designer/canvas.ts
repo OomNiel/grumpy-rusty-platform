@@ -16,10 +16,12 @@ import {
     type DesignerState,
     canvasOf,
     moveWidget,
+    moveWeatherField,
     resizeWidget,
     setTriangleGeometry,
     addWidget,
 } from '../../src/designer/state';
+import type { WeatherFieldId } from '../../src/designer/weatherFields';
 import {
     type Guide,
     type Handle,
@@ -66,11 +68,15 @@ export interface CanvasCallbacks {
 }
 
 interface Drag {
-    kind: 'move' | 'resize' | 'vertex';
+    kind: 'move' | 'resize' | 'vertex' | 'field';
     id: string;
     handle?: Handle;
     /** Which point of a triangle is being dragged. Present only for a `vertex` drag. */
     vertex?: TriangleVertex;
+    /** Which placed forecast item of a `yr_weather` is being dragged. Present only for a `field` drag. */
+    field?: WeatherFieldId;
+    /** Where the item was, in widget-relative design pixels, so a drag is computed from the original. */
+    originField?: { x: number; y: number };
     /** Where the pointer went down, in design pixels. */
     fromX: number;
     fromY: number;
@@ -332,17 +338,26 @@ export class CanvasView {
         if (target !== undefined) {
             const widget = state.document.widgets.find((candidate) => candidate.id === target.id);
             if (widget !== undefined) {
+                // A placed forecast item of a selected `yr_weather` owns the press when the hit test found
+                // one: it moves inside the widget rather than dragging the widget itself.
+                const item = target.field === undefined
+                    ? undefined
+                    : (widget.fields ?? []).find((candidate) => candidate.field === target.field);
                 this.element.setPointerCapture(event.pointerId);
                 this.drag = {
                     kind:
-                        target.vertex !== undefined
-                            ? 'vertex'
-                            : target.handle === undefined
-                                ? 'move'
-                                : 'resize',
+                        item !== undefined
+                            ? 'field'
+                            : target.vertex !== undefined
+                                ? 'vertex'
+                                : target.handle === undefined
+                                    ? 'move'
+                                    : 'resize',
                     id: target.id,
                     handle: target.handle,
                     vertex: target.vertex,
+                    field: item?.field,
+                    originField: item === undefined ? undefined : { x: item.x, y: item.y },
                     fromX: x,
                     fromY: y,
                     origin: { x: widget.x, y: widget.y, width: widget.width, height: widget.height },
@@ -364,6 +379,17 @@ export class CanvasView {
         const dx = Math.round(x - drag.fromX);
         const dy = Math.round(y - drag.fromY);
         const canvas = canvasOf(state.document);
+
+        if (drag.kind === 'field' && drag.field !== undefined && drag.originField !== undefined) {
+            // The item goes exactly where the pointer is, inside the widget: the mutator clamps it to
+            // the widget's box and to the size bounds. No guides -- they describe a rectangle aligning
+            // with its neighbours, which a forecast item on a watch face is not doing.
+            this.guides = [];
+            this.callbacks.onEdit(
+                moveWeatherField(state, drag.id, drag.field, drag.originField.x + dx, drag.originField.y + dy),
+            );
+            return;
+        }
 
         if (drag.kind === 'resize') {
             const rect = resizeFrom(drag.origin, drag.handle ?? 'se', dx, dy);

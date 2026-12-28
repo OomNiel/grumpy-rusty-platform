@@ -31,6 +31,7 @@ import {
     stateStruct,
 } from './sketch';
 import { DESIGNER_SD_PERIPHERAL, emitSdRs } from './esp-sd';
+import { emitWeatherRs } from './esp-weather';
 import { BoardChoices, displayFor, hasBacklight, touchFor } from '../boards/esp';
 import { EspBoardProfile, EspDisplay, EspTouch } from '../boards/types';
 import { LCD_ROTATION_LABELS, LcdRotation, asLcdRotation, templateUsesPanel } from '../display/rotation';
@@ -81,6 +82,14 @@ export const ESP_CRATE_VERSIONS = {
      * there is only ever one of it in the tree.
      */
     esp32s3Pac: '0.36',
+    /** The async IO traits reqwless reads HTTP bodies through. */
+    embeddedIoAsync: '0.7.0',
+    /** The HTTP client the generated weather module uses over embassy-net's TCP socket. */
+    reqwless: '0.14',
+    /** Forces der 0.8's heapless feature on, as embedded-tls 0.18's rustpki module needs it. */
+    der: '0.8',
+    /** The float maths backend for the generated weather module's exponential formula (no_std). */
+    micromath: '2.2.0',
 } as const;
 
 /** The Xtensa toolchain espup installs under this rustup channel name. */
@@ -334,6 +343,9 @@ export function generateEspProjectFiles(options: EspGenerateOptions): GeneratedF
             { path: DESIGNER_FILES.manifest, content: emitProjectKdl(starter) },
             // The battery ADC input: empty of ADC code until the design's status bar selects a pin.
             { path: 'src/battery.rs', content: emitBatteryRs(board, designHasBattery(starter)) },
+            // The weather widget's data: a no-op until the design places a weather widget, then the
+            // HTTPS fetch at boot and every twenty minutes. Rewritten from the design on every save.
+            { path: 'src/weather.rs', content: emitWeatherRs(starter) },
         );
     }
     if (template === 'designer' && board.sd !== undefined) {
@@ -546,7 +558,7 @@ function espCargoToml(
             // request and nothing else, so it does not carry the TCP socket layer.
             dependencies.push(
                 template === 'designer'
-                    ? `embassy-net = { version = "${ESP_CRATE_VERSIONS.embassyNet}", features = ["dhcpv4", "medium-ethernet", "dns", "udp"] }`
+                    ? `embassy-net = { version = "${ESP_CRATE_VERSIONS.embassyNet}", features = ["dhcpv4", "medium-ethernet", "dns", "udp", "tcp"] }`
                     : `embassy-net = { version = "${ESP_CRATE_VERSIONS.embassyNet}", features = ["dhcpv4", "medium-ethernet", "tcp", "dns"] }`,
                 // static_cell is already declared by the display block for a Designer project.
                 ...(template === 'designer' ? [] : [`static_cell = "${ESP_CRATE_VERSIONS.staticCell}"`]),
@@ -556,6 +568,17 @@ function espCargoToml(
             // The NTP answer reaches the loop through an embassy Signal; the version is the one
             // embassy-net 0.9.1 itself resolves to, so there is only ever one of it in the tree.
             dependencies.push('embassy-sync = "0.8.0"');
+            // The weather widget's HTTPS fetch. reqwless sits on embassy-net's TCP socket and
+            // embedded-tls; the der line forces 0.8's heapless feature on, which embedded-tls 0.18's
+            // rustpki module needs, and micromath supplies the exponential in the feels-like formula.
+            // These are on every Designer project so placing a weather widget later is a rebuild,
+            // not a manifest edit.
+            dependencies.push(
+                `embedded-io-async = "${ESP_CRATE_VERSIONS.embeddedIoAsync}"`,
+                `micromath = "${ESP_CRATE_VERSIONS.micromath}"`,
+                `reqwless = { version = "${ESP_CRATE_VERSIONS.reqwless}", features = ["alloc", "log"] }`,
+                `der = { version = "${ESP_CRATE_VERSIONS.der}", default-features = false, features = ["derive", "oid", "time", "heapless"] }`,
+            );
         }
         if (template === 'bluetooth') {
             // A Bluetooth controller is only an HCI transport: advertising, connections and the GATT
@@ -1601,9 +1624,9 @@ function espClockSetupDecls(board: EspBoardProfile): string {
     // itself is built on the first calibrated frame, so the value is kept here until there is one to tell.
     let mut wall_clock: Option<(u16, u8, u8, u8, u8, u8)> = rtc_datetime;
     let mut wall_clock_applied = false;
-    if ui::HAS_CLOCK && needs_time {
+    if (ui::HAS_CLOCK && needs_time) || ui::HAS_WEATHER {
         spawner.spawn(
-            crate::net::time_task(peripherals.WIFI).expect("the network time task is spawned exactly once"),
+            crate::net::time_task(peripherals.WIFI).expect("the network task is spawned exactly once"),
         );
     }`;
 }
@@ -1762,6 +1785,13 @@ ${espClockLineHandler('                        ')}
             {
                 design.set_wall_datetime(year, month, day, hour, minute, second);
                 wall_clock_applied = true;
+            }
+        }
+        // The forecast the weather fetch task published. Only taken once the design exists, so a
+        // forecast that lands before the first frame waits for the widget that will show it.
+        if let Some(design) = ${screenAccess} {
+            if let Some(forecast) = crate::weather::FORECAST.try_take() {
+                design.set_forecast(forecast);
             }
         }
         // A design with a clock and an RTC that has never been set: ask for the time once a second
@@ -2298,14 +2328,15 @@ function espBluetoothHandover(): string {
 function emitNetRs(): string {
     return `// Generated by Grumpy's Rusty Platform for VS Code.
 //
-// The time without a host: Wi-Fi and SNTP.
+// The network without a host: Wi-Fi, SNTP and the weather API.
 //
 // The console hand-over (TIME HH:MM:SS) covers a board with a PC listening on its serial port. This
-// covers a board plugged into a charger: join the network the build was given, ask an NTP server,
-// and publish the local time of day. main.rs puts it in the RTC exactly as it does a console line.
+// covers a board plugged into a charger: join the network the build was given, ask an NTP server for
+// the time, and -- when the design has a weather widget -- keep the link up so the weather task can
+// refresh it every twenty minutes. main.rs puts the time in the RTC exactly as it does a console line.
 
-// The radio can only be moved once per boot, so this module's task is only spawned when the clock
-// needs the time. The items stay compiled in either way.
+// The radio can only be moved once per boot, so this module's task is only spawned when the board
+// wants the network (for the clock or the weather). The items stay compiled in either way.
 #![allow(dead_code)]
 
 use embassy_executor::Spawner;
@@ -2351,7 +2382,8 @@ const WIFI_PASSWORD: &str = match option_env!("WIFI_PASSWORD") {
 const NTP_SERVER: &str = "pool.ntp.org";
 
 /// Minutes to add to UTC to get the time on the glass. Written into .cargo/esp-config.toml.
-fn tz_offset_minutes() -> i64 {
+/// Shared with weather.rs, which moves the sun times and the forecast's date into local time.
+pub(crate) fn tz_offset_minutes() -> i64 {
     match option_env!("TZ_OFFSET_MINUTES") {
         Some(value) => value.trim().parse().unwrap_or(0),
         None => 0,
@@ -2360,7 +2392,10 @@ fn tz_offset_minutes() -> i64 {
 
 /// The stack's buffer pool has to outlive the task, so it is a static. It is written once: the task
 /// is spawned at most once per boot.
-static STACK_RESOURCES: static_cell::StaticCell<StackResources<3>> = static_cell::StaticCell::new();
+///
+/// Six slots: DHCP and the resolver take one each, NTP takes a UDP socket, and the weather fetch
+/// holds a TCP socket (with its DNS lookup) while it runs.
+static STACK_RESOURCES: static_cell::StaticCell<StackResources<6>> = static_cell::StaticCell::new();
 
 /// Joins the network and asks an NTP server for the time, then ends. A board with no network keeps
 /// the design's own time, and the console hand-over is still there.
@@ -2398,7 +2433,10 @@ pub async fn time_task(wifi: WIFI<'static>) {
 
     let mut joined = false;
     for attempt in 1..=5u32 {
-        if STOP_TIME.try_take().is_some() {
+        // A host handing the time over the console stops a clock-only network task, but a design with
+        // a weather widget still needs the link: the signal must not abort joining before the fetch
+        // task is spawned (the flash workflow always sends the time right after writing the image).
+        if !crate::ui::HAS_WEATHER && STOP_TIME.try_take().is_some() {
             log::warn!("clock: a host set the time; leaving the network alone");
             idle(&mut controller).await;
             return;
@@ -2420,7 +2458,7 @@ pub async fn time_task(wifi: WIFI<'static>) {
         idle(&mut controller).await;
         return;
     }
-    if STOP_TIME.try_take().is_some() {
+    if !crate::ui::HAS_WEATHER && STOP_TIME.try_take().is_some() {
         log::warn!("clock: a host set the time; leaving the network alone");
         idle(&mut controller).await;
         return;
@@ -2431,7 +2469,7 @@ pub async fn time_task(wifi: WIFI<'static>) {
     let (stack, runner) = embassy_net::new(
         interface,
         NetConfig::dhcpv4(Default::default()),
-        STACK_RESOURCES.uninit().write(StackResources::<3>::new()),
+        STACK_RESOURCES.uninit().write(StackResources::<6>::new()),
         seed,
     );
     // Without this task running, not one packet is processed and every wait below never resolves.
@@ -2439,6 +2477,34 @@ pub async fn time_task(wifi: WIFI<'static>) {
     // executor out of the current waker); this module is only ever entered from time_task.
     let spawner = unsafe { Spawner::for_current_executor().await };
     spawner.spawn(net_task(runner).expect("the network stack task is spawned exactly once"));
+
+    // The weather task needs the link for the whole run, so its path never gives up on DHCP: the
+    // stack keeps trying while the runner lives, and the fetch task retries every 30 s until an
+    // address arrives. The clock-only path keeps the original rule: a board with no network keeps
+    // the design's own time and frees the radio for the console hand-over.
+    if crate::ui::HAS_WEATHER {
+        if with_timeout(Duration::from_secs(30), stack.wait_config_up())
+            .await
+            .is_err()
+        {
+            log::warn!("weather: no address from DHCP yet; the fetch task will keep trying");
+        }
+        match stack.config_v4() {
+            Some(config) => log::info!("weather: network up at {}", config.address),
+            None => {}
+        }
+        spawner.spawn(
+            crate::weather::fetch_task(stack).expect("the weather fetch task is spawned exactly once"),
+        );
+        if crate::ui::HAS_CLOCK {
+            spawner.spawn(ntp_task(stack).expect("the network time task is spawned exactly once"));
+        }
+        // Hold the controller (and the interface the runner borrowed from it) for the rest of the
+        // run. Returning here would drop them and deinitialise Wi-Fi, killing every later refresh.
+        loop {
+            Timer::after(Duration::from_secs(3600)).await;
+        }
+    }
 
     // A router that has the address leased already is quick; one that does not is a board with no
     // network, and waiting on it for ever is not what a clock should do. The wait is cut into one-second
@@ -2504,6 +2570,35 @@ pub async fn time_task(wifi: WIFI<'static>) {
     }
     log::warn!("clock: giving up on the network time; the design keeps its own");
     idle(&mut controller).await;
+}
+
+/// Asks an NTP server for the time, publishes it, and ends. Used when the radio stays up for the
+/// weather fetch; the clock-only path above keeps its own loop so it can drop the radio when done.
+#[embassy_executor::task]
+async fn ntp_task(stack: embassy_net::Stack<'static>) {
+    for attempt in 1..=3u32 {
+        if STOP_TIME.try_take().is_some() {
+            log::warn!("clock: a host set the time; leaving the network time alone");
+            return;
+        }
+        if let Some((year, month, day, hour, minute, second)) = ntp_time(stack).await {
+            log::info!(
+                "clock: the network says {:04}-{:02}-{:02} {:02}:{:02}:{:02} (attempt {})",
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                attempt
+            );
+            SYNCED_TIME.signal((year, month, day, hour, minute, second));
+            return;
+        }
+        log::warn!("clock: no answer from the time server (attempt {})", attempt);
+        Timer::after(Duration::from_secs(2)).await;
+    }
+    log::warn!("clock: giving up on the network time; the design keeps its own");
 }
 
 /// Disconnects the station; the controller is dropped by the caller and that deinitialises Wi-Fi.
@@ -2590,6 +2685,7 @@ function espModules(board: EspBoardProfile, template: AppTemplate, touch: EspTou
         "// The design's own module, and the code-behind it calls.\nmod ui;\nmod ui_handlers;\n" +
         // The clock's second source and the battery input.
         "\n// Where the time comes from when no PC is listening on the cable.\nmod net;\n" +
+        "\n// The weather widget's data, when the design places one.\nmod weather;\n" +
         "\n// The battery ADC input, when the design's status bar selects one.\nmod battery;\n" +
         (board.sd === undefined
             ? ''

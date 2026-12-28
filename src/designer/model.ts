@@ -27,13 +27,16 @@ import {
     type KdlCategory,
     widgetSpec,
     widgetRaises,
+    boardGateReason,
 } from './catalog';
 import { NAMED_STYLES, isNamedStyle } from './appearance';
+import { type WeatherFieldPlacement, weatherFieldProblems } from './weatherFields';
 import { fontConstName, isBuiltInFont, supportsFontAttribute, supportsFontStyle } from './fonts';
 
 // The constant-name rule lives in `fonts.ts` so the style emitter can use it without importing this module;
 // it is re-exported here because the document model is where callers look for it.
 export { fontConstName };
+import { boardById } from '../boards/catalog';
 import { type LcdRotation } from '../display/rotation';
 
 /**
@@ -141,6 +144,14 @@ export interface DesignerWidget {
     events: DesignerEvent[];
     /** The body, for the five tags the parser reads children from. Absent for everything else. */
     children?: DesignerChildren;
+    /**
+     * The weather widget's placed forecast items, in drawing order. Absent for every other tag.
+     *
+     * These travel into the markup as the widget's `fields` attribute, so the board draws each item
+     * where the canvas placed it, at its icon size and in its own colour. A design that places none
+     * leaves the widget on its default card face.
+     */
+    fields?: WeatherFieldPlacement[];
 }
 
 /**
@@ -866,6 +877,14 @@ export function validateDocument(document: DesignerDocument): string[] {
             for (const key of unknownProps(widget)) {
                 problems.push(`${where}: "${key}" is not a property of a ${spec.label.toLowerCase()}`);
             }
+            if (widget.tag === 'yr_weather') {
+                // The placed forecast items are designer-only, so they reach no markup -- but they are
+                // still the design's own data, and a hand-edited file is exactly where a field id goes
+                // stale. Checked here, in the widget's own sentence, like every other refusal.
+                for (const problem of weatherFieldProblems(widget.fields ?? [])) {
+                    problems.push(`${where}: ${problem}`);
+                }
+            }
             for (const event of widget.events) {
                 if (!widgetRaises(widget.tag, event)) {
                     problems.push(`${where}: a ${spec.label.toLowerCase()} does not raise ${event}`);
@@ -876,6 +895,13 @@ export function validateDocument(document: DesignerDocument): string[] {
                 // no markup that makes it compile. Saying so here is the difference between a design that
                 // cannot be built and a design that explains why.
                 problems.push(`${where}: ${spec.unavailable}`);
+            }
+            const boardGate = boardGateReason(spec, boardById(document.boardId));
+            if (boardGate !== undefined) {
+                // A widget whose work runs on the board is refused on a board that cannot do it, so a design
+                // moved to another board after the widget was placed explains itself here rather than generating
+                // firmware that quietly never fetches.
+                problems.push(`${where}: ${boardGate}`);
             }
             const style = widget.props.style;
             if (typeof style === 'string' && style !== '' && !isNamedStyle(style)) {

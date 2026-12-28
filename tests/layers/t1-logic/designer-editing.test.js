@@ -27,9 +27,15 @@ const {
     reorderWidget,
     addFont,
     addFontDeclaration,
+    addWeatherField,
     declareFontFromPath,
     duplicateWidget,
+    moveWeatherField,
+    removeWeatherField,
     removeFont,
+    resizeWeatherField,
+    setWeatherFieldColor,
+    setWeatherFieldTextScale,
     setChildren,
     setFontField,
     setScreenField,
@@ -647,4 +653,103 @@ test('a declared font reaches a widget that reads only a style', () => {
     const clock = withFont.document.widgets.find((widget) => widget.tag === 'clock');
     const chosen = setProperty(withFont, clock.id, 'font', 'face');
     equal(validateDocument(chosen.document).length, 0, 'a declared font on a clock is a valid design');
+});
+
+/** A state with one weather widget on it, for the placed-field tests. */
+function withWeather(x = 20, y = 30) {
+    return addWidget(state(), 'yr_weather', x, y);
+}
+
+test('a placed forecast field lands inside the widget and clamps to its bounds', () => {
+    const placed = addWeatherField(withWeather(), 'yr_weather', 'temperature', 40, 60);
+    const widget = widgetById(placed.document, 'yr_weather');
+    equal(widget.fields.length, 1, 'the item is on the widget');
+    equal(widget.fields[0].field, 'temperature', 'the reading it was asked for');
+    equal(widget.fields[0].x, 40, 'the spot is the widget-relative one it was given');
+    equal(widget.fields[0].y, 60);
+    equal(widget.fields[0].size, 14, 'at the default size');
+    equal(validateDocument(placed.document).length, 0, 'which is a valid design');
+
+    // An add far outside the widget is clamped into it rather than refused: the panel drops items on a
+    // staggered grid and a narrow widget must still show them. The widget is 140x90.
+    const clamped = addWeatherField(withWeather(), 'yr_weather', 'humidity', 10_000, -50);
+    const item = widgetById(clamped.document, 'yr_weather').fields[0];
+    equal(item.x, 139, 'the x is clamped to the widget\'s last column');
+    equal(item.y, 0, 'and the y to its first row');
+
+    // A reading that is already placed is not placed twice: the widget answers unchanged.
+    const twice = addWeatherField(placed, 'yr_weather', 'temperature', 50, 50);
+    equal(widgetById(twice.document, 'yr_weather').fields.length, 1, 'one reading, one item');
+});
+
+test('a placed field moves, resizes and recolours, and one is clamped to the size bounds', () => {
+    let next = addWeatherField(withWeather(), 'yr_weather', 'wind', 10, 10);
+    next = moveWeatherField(next, 'yr_weather', 'wind', 30, 40);
+    let item = widgetById(next.document, 'yr_weather').fields[0];
+    equal(item.x, 30, 'the move is to the widget-relative spot');
+    equal(item.y, 40);
+    equal(validateDocument(next.document).length, 0, 'a moved item is still valid');
+
+    next = resizeWeatherField(next, 'yr_weather', 'wind', 400);
+    equal(widgetById(next.document, 'yr_weather').fields[0].size, 64, 'an oversized item is clamped to the maximum');
+    next = resizeWeatherField(next, 'yr_weather', 'wind', 1);
+    equal(widgetById(next.document, 'yr_weather').fields[0].size, 6, 'and an undersized one to the minimum');
+
+    next = setWeatherFieldColor(next, 'yr_weather', 'wind', '#ff0000');
+    equal(widgetById(next.document, 'yr_weather').fields[0].color, '#ff0000', 'the colour is the item\'s own');
+
+    next = setWeatherFieldTextScale(next, 'yr_weather', 'wind', 1.5);
+    equal(widgetById(next.document, 'yr_weather').fields[0].text_scale, 1.5, 'the text size is the item\'s own');
+    next = setWeatherFieldTextScale(next, 'yr_weather', 'wind', 99);
+    equal(widgetById(next.document, 'yr_weather').fields[0].text_scale, 4, 'an oversized text scale is clamped');
+    next = setWeatherFieldTextScale(next, 'yr_weather', 'wind', 0.01);
+    equal(widgetById(next.document, 'yr_weather').fields[0].text_scale, 0.5, 'and an undersized one too');
+});
+
+test('a removed field leaves the others, and undo brings it back', () => {
+    let next = addWeatherField(withWeather(), 'yr_weather', 'temperature', 10, 10);
+    next = addWeatherField(next, 'yr_weather', 'sunrise', 40, 10);
+    equal(widgetById(next.document, 'yr_weather').fields.length, 2, 'two items placed');
+    next = removeWeatherField(next, 'yr_weather', 'temperature');
+    const fields = widgetById(next.document, 'yr_weather').fields;
+    equal(fields.length, 1, 'one is gone');
+    equal(fields[0].field, 'sunrise', 'and the other kept its spot');
+    next = undo(next);
+    equal(widgetById(next.document, 'yr_weather').fields.length, 2, 'undo brings the removed one back');
+});
+
+test('the validator refuses a design whose weather fields do not add up', () => {
+    const placed = addWeatherField(withWeather(), 'yr_weather', 'temperature', 10, 10);
+    const document = placed.document;
+    const widget = widgetById(document, 'yr_weather');
+    // An unknown reading, a duplicate, a bad size and a missing colour, each on its own.
+    const unknown = { ...document, widgets: [{ ...widget, fields: [{ field: 'moonlight', x: 0, y: 0, size: 14, color: '#fff' }] }] };
+    ok(validateDocument(unknown).some((problem) => problem.includes('moonlight')), 'an unknown reading is refused');
+    const duplicate = {
+        ...document, widgets: [{
+            ...widget, fields: [
+                { field: 'wind', x: 0, y: 0, size: 14, color: '#fff' },
+                { field: 'wind', x: 20, y: 0, size: 14, color: '#fff' },
+            ]
+        }]
+    };
+    ok(validateDocument(duplicate).length > 0, 'a reading placed twice is refused');
+    const badSize = { ...document, widgets: [{ ...widget, fields: [{ field: 'wind', x: 0, y: 0, size: 200, color: '#fff' }] }] };
+    ok(validateDocument(badSize).length > 0, 'an item past the size bounds is refused');
+    const badText = { ...document, widgets: [{ ...widget, fields: [{ field: 'wind', x: 0, y: 0, size: 14, color: '#fff', text_scale: 9 }] }] };
+    ok(validateDocument(badText).length > 0, 'an item whose text size is out of range is refused');
+});
+
+test('a press inside a selected weather widget\'s item names the field, not the widget', () => {
+    const placed = addWeatherField(withWeather(20, 30), 'yr_weather', 'temperature', 10, 20);
+    const document = placed.document;
+    // The widget sits at (20, 30) and the item at widget-relative (10, 20): its box starts at (30, 50) on
+    // the panel, is `size` wide and a row tall. A press inside it, with the widget selected, is a field press.
+    const inside = hitTest(document, 35, 55, 'yr_weather');
+    equal(inside?.id, 'yr_weather', 'the press is on the widget');
+    equal(inside?.field, 'temperature', 'and names the reading under the pointer');
+    // A press on the widget but outside the item's box is the widget body, with no field named.
+    equal(hitTest(document, 100, 80, 'yr_weather')?.field, undefined, 'the widget body names no field');
+    // Unselected, the same press is just the widget: items are only draggable once the widget is chosen.
+    equal(hitTest(document, 35, 55)?.field, undefined, 'without a selection there are no field presses');
 });
