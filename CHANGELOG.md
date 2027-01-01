@@ -11,6 +11,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.53] - 2027-01-01
+
+### Fixed
+
+- **Touching a Weather widget's day buttons no longer turns the widget's border white.** A finger on the
+  bar focused (and "pressed") the widget itself, and both of those faces brighten the outline to white --
+  and the focus stayed put, so one tap left the whole card outlined white afterwards. The touch now belongs
+  to the button: the one under the finger wears a white outline for as long as it is held and returns to
+  the button ink when the finger lifts, while the widget's own border keeps the design's colour.
+
+## [0.19.52] - 2027-01-01
+
+### Added
+
+- **The Clock widget's hands can be given a width of their own.** Three optional properties — **Hour
+  width**, **Minute width** and **Second width** — set each hand's stroke in pixels, from 1 to 8; a zero
+  is refused, and a design that names none keeps the shipping 3, 2 and 1. The widths travel in the markup
+  as `hour_width`, `minute_width` and `second_width` (written only once they differ from the default), the
+  codegen hands them to `ClockWidget`, the canvas draws the same stroke, and the LVGL exporter carries them
+  through its own standing scale (5, 3 and 2 at the defaults).
+
+### Changed
+
+- **The Weather widget's day buttons read `Day 0` and `Day 1` and each carries a hairline border.** The two
+  labels docked along the widget's bottom were `Current` and `Tomorrow`; they are now `Day 0` (today) and
+  `Day 1` (tomorrow), and each button is ringed by a one-pixel border in the button's own ink, on the board
+  and on the canvas alike.
+
+### Fixed
+
+- **The Weather widget's magnified labels and values were spaced by the square of their scale on the
+  board.** A `Button size` or **Text x** above 1 stepped every character by `advance × scale` and then
+  multiplied the whole line by the scale again, so the tail of each line ran past the box the canvas
+  draws it in and was clipped. Characters now step by the scaled advance, matching the canvas.
+- **The Weather widget kept its panel surface when a design set any appearance field.** The designer's
+  style expression started from the plain style for the weather widget instead of the panel's, so setting
+  a font, background or border colour dropped the panel's own border on the glass while the canvas kept
+  drawing it. The expression now starts from `Style::panel()`, the same base the codegen falls back to.
+
 ## [0.19.51] - 2027-01-01
 
 ### Added

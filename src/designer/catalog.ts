@@ -970,6 +970,11 @@ export const KDL_WIDGETS: readonly KdlWidgetSpec[] = [
             { name: 'hour_color', kind: 'color', label: 'Hour hand', defaultValue: '#ffffff' },
             { name: 'minute_color', kind: 'color', label: 'Minute hand', defaultValue: '#ffffff' },
             { name: 'second_color', kind: 'color', label: 'Second hand', defaultValue: '#ff0000' },
+            // The hands' widths in pixels -- the crate draws 3, 2 and 1. Optional, so a design
+            // drawn before they existed keeps its look and the crate's defaults stand.
+            { name: 'hour_width', kind: 'int', label: 'Hour width', defaultValue: 3, min: 1, max: 8, optional: true },
+            { name: 'minute_width', kind: 'int', label: 'Minute width', defaultValue: 2, min: 1, max: 8, optional: true },
+            { name: 'second_width', kind: 'int', label: 'Second width', defaultValue: 1, min: 1, max: 8, optional: true },
             { name: 'hour_tick_color', kind: 'color', label: 'Hour ticks', defaultValue: '#808080' },
             { name: 'minute_tick_color', kind: 'color', label: 'Minute ticks', defaultValue: '#525252' },
             { name: 'label_color', kind: 'color', label: 'Number colour', defaultValue: '#ffffff' },
@@ -1088,7 +1093,7 @@ export const KDL_WIDGETS: readonly KdlWidgetSpec[] = [
             // The face of the card's text. Optional so a weather widget placed before this field
             // existed keeps validating and the crate's own default stands until one is chosen.
             { name: 'font', kind: 'font', label: 'Font', defaultValue: '', optional: true },
-            // The Current/Tomorrow bar docked along the widget's bottom: a touch selects which day's
+            // The Day 0/Day 1 bar docked along the widget's bottom: a touch selects which day's
             // readings the face shows. The bar itself is optional; its face, ink and size are written
             // only once the panel gives them a value, so the widget's own defaults stand meanwhile.
             { name: 'day_buttons', kind: 'bool', label: 'Day buttons', group: 'Day buttons', defaultValue: false, optional: true },
@@ -1813,6 +1818,9 @@ const PROPERTY_HELP: Record<string, string> = {
     hour_color: 'Colour of the short hand, which sits between the hour marks',
     minute_color: 'Colour of the long hand, which sits between the minute marks',
     second_color: 'Colour of the thin hand, which steps once a second',
+    hour_width: 'How thick the hour hand is drawn, in pixels: three is the shipping width',
+    minute_width: 'How thick the minute hand is drawn, in pixels: two is the shipping width',
+    second_width: 'How thick the second hand is drawn, in pixels: one is the shipping width',
     hour_tick_color: 'Colour of the twelve long ticks',
     minute_tick_color: 'Colour of the forty-eight short ticks between them',
     label_color: 'Colour of this feature\'s text; the style\'s text colour when unset',
@@ -1982,10 +1990,12 @@ const TAG_PROPERTY_HELP: Record<string, string> = {
     'yr_weather.lon': 'East-west position of the point the forecast is asked for; east is positive',
     'yr_weather.alt': 'Height above sea level in metres at the point the forecast is asked for',
     'yr_weather.day_buttons':
-        'Dock a "Current / Tomorrow" bar along the widget\'s bottom; a tap on either half shows that ' +
+        'Dock a "Day 0 / Day 1" bar along the widget\'s bottom; a tap on either half shows that ' +
         'day\'s readings on the face',
     'yr_weather.button_font': 'The face the two button labels wear; the widget\'s own font is the default',
-    'yr_weather.button_color': 'The ink the two button labels are drawn in',
+    'yr_weather.button_color':
+        'The ink the two button labels and the hairline round each button are drawn in; the hairline ' +
+        'turns white for as long as a button is held',
     'yr_weather.button_scale':
         'How much larger the two button labels are drawn — 1.5 is half again as large; the bar grows to fit them',
 };

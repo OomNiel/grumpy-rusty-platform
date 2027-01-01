@@ -58,6 +58,7 @@ const TAG_OF_VARIANT = {
     Panel: 'panel',
     Table: 'table',
     Carousel: 'carousel',
+    YrWeather: 'yr_weather',
 };
 
 /** Every `WidgetDef` arm's own fallback base style, read out of the emitter rather than copied. */

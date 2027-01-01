@@ -229,6 +229,10 @@ pub enum WidgetDef {
         hour_color: Option<String>,
         minute_color: Option<String>,
         second_color: Option<String>,
+        /// The three hands' stroke widths in pixels; the crate's 3, 2 and 1 are the defaults.
+        hour_width: u8,
+        minute_width: u8,
+        second_width: u8,
         hour_tick_color: Option<String>,
         minute_tick_color: Option<String>,
         label_color: Option<String>,
@@ -270,7 +274,7 @@ pub enum WidgetDef {
         alt: i16,
         /// The design's placed readings: position, icon size and colour, in drawing order.
         fields: Vec<WeatherFieldDef>,
-        /// Whether the Current/Tomorrow button bar is docked along the widget's bottom.
+        /// Whether the Day 0/Day 1 button bar is docked along the widget's bottom.
         day_buttons: bool,
         /// The face the two button labels wear; `None` keeps the widget's own font.
         button_font: Option<String>,

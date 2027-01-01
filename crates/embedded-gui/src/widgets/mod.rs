@@ -998,7 +998,7 @@ impl WidgetKind<'_> {
                 | Self::NumberPicker { .. }
                 | Self::TimePicker { .. }
                 | Self::Carousel { .. }
-                // The weather widget carries the Current/Tomorrow day buttons: a touch on either
+                // The weather widget carries the Day 0/Day 1 day buttons: a touch on either
                 // half of the bar shows that day's readings, so `pointer_hit` has to reach it.
                 | Self::YrWeather { .. }
         ) {

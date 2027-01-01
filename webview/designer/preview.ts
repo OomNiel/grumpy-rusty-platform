@@ -2779,12 +2779,16 @@ function previewClock(context: CanvasRenderingContext2D, widget: DesignerWidget,
     const hour = Math.min(Math.max(Math.trunc(numberProp(widget.props, 'hour', 10)), 0), 23);
     const minute = Math.min(Math.max(Math.trunc(numberProp(widget.props, 'minute', 10)), 0), 59);
     const second = Math.min(Math.max(Math.trunc(numberProp(widget.props, 'second', 0)), 0), 59);
+    // The hands' widths are the design's own, in pixels -- the crate draws 3, 2 and 1, and floors
+    // every width at one, exactly as `hand_spec` does.
+    const handWidth = (name: string, fallback: number): number =>
+        Math.max(1, Math.min(8, Math.trunc(numberProp(widget.props, name, fallback))));
     const hands: [number, number, number, Rgb565][] = [
-        [twelve + (hour % 12 + minute / 60) * 30, 0.5, 3, colourProp(widget.props, 'hour_color') ?? rgb(31, 63, 31)],
+        [twelve + (hour % 12 + minute / 60) * 30, 0.5, handWidth('hour_width', 3), colourProp(widget.props, 'hour_color') ?? rgb(31, 63, 31)],
         // The minute hand steps half a tick at a time, exactly as `clock.rs` draws it: on the mark
         // for the first half of the minute, halfway between marks for the second half.
-        [twelve + (minute + (second >= 30 ? 0.5 : 0)) * 6, 0.72, 2, colourProp(widget.props, 'minute_color') ?? rgb(31, 63, 31)],
-        [twelve + second * 6, 0.88, 1, colourProp(widget.props, 'second_color') ?? rgb(31, 0, 0)],
+        [twelve + (minute + (second >= 30 ? 0.5 : 0)) * 6, 0.72, handWidth('minute_width', 2), colourProp(widget.props, 'minute_color') ?? rgb(31, 63, 31)],
+        [twelve + second * 6, 0.88, handWidth('second_width', 1), colourProp(widget.props, 'second_color') ?? rgb(31, 0, 0)],
     ];
     for (const [angle, fraction, width, colour] of hands) {
         const radians = (angle * Math.PI) / 180;
@@ -3871,7 +3875,7 @@ export interface PreviewOptions {
  * board's widget clip is its cell.
  */
 /**
- * Weather (YR) (`widgets/yr_weather.rs`): the block, the Current/Tomorrow bar when the design placed
+ * Weather (YR) (`widgets/yr_weather.rs`): the block, the Day 0 / Day 1 bar when the design placed
  * one, and before a fetch the placeholder dashes in the chosen font. The design's placed forecast
  * items are drawn over this by the canvas (see forecast.ts), so the widget's own preview only draws
  * the card when nothing is placed.
@@ -3886,9 +3890,10 @@ function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidge
     drawBlock(context, rect, style);
     let face = blockInner(rect, style);
     // The day bar: docked along the bottom of the widget's inner rect, its height the button font's
-    // line height plus the padding on each side, each label centred in its half of the width with
-    // the odd pixel going to Tomorrow -- the very rects the crate's `day_button_rects` hits, and the
-    // card face is inset above it so the two never fight for the same pixels.
+    // line height plus the padding on each side, each button taking half the width with the odd
+    // pixel going to the right-hand one -- the very rects the crate's `day_button_rects` hits, and
+    // the card face is inset above it so the two never fight for the same pixels. Each button is
+    // ringed by a hairline of its own ink, the same border the board strokes round them.
     if (boolProp(widget.props, 'day_buttons', false)) {
         const font = stringProp(widget.props, 'button_font') || style.font;
         const colour = colourProp(widget.props, 'button_color') ?? style.text;
@@ -3904,25 +3909,20 @@ function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidge
         const barTop = face.y + Math.max(0, face.h - barH);
         const barArea = face.y + face.h - barTop;
         const half = Math.max(0, Math.floor(face.w / 2));
-        if (barArea > 0 && half > 0) {
-            drawTextIn(
-                context,
-                { x: face.x, y: barTop, w: half, h: barArea },
-                'Current',
-                font,
-                colour,
-                { align: 'center', verticalAlign: 'middle', scale },
-            );
-        }
-        if (barArea > 0 && face.w - half > 0) {
-            drawTextIn(
-                context,
-                { x: face.x + half, y: barTop, w: face.w - half, h: barArea },
-                'Tomorrow',
-                font,
-                colour,
-                { align: 'center', verticalAlign: 'middle', scale },
-            );
+        const buttons: readonly { readonly rect: Rect; readonly label: string }[] = [
+            { rect: { x: face.x, y: barTop, w: half, h: barArea }, label: 'Day 0' },
+            { rect: { x: face.x + half, y: barTop, w: face.w - half, h: barArea }, label: 'Day 1' },
+        ];
+        for (const button of buttons) {
+            if (rectEmpty(button.rect)) {
+                continue;
+            }
+            strokeRounded(context, button.rect, 0, { color: colour, width: 1 }, 255);
+            drawTextIn(context, button.rect, button.label, font, colour, {
+                align: 'center',
+                verticalAlign: 'middle',
+                scale,
+            });
         }
         face = { x: face.x, y: face.y, w: face.w, h: Math.max(0, barTop - face.y) };
     }

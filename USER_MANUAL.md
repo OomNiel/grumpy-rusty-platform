@@ -1,6 +1,6 @@
 # User Manual — Grumpy's Rusty Platform for VS Code
 
-Version 0.19.51 · Extension ID `grumpy.grumpy-rusty-platform`
+Version 0.19.53 · Extension ID `grumpy.grumpy-rusty-platform`
 
 This manual covers every feature of the extension. For the AI assist in depth, see also `AI_ASSIST.md`.
 
@@ -51,7 +51,7 @@ git clone https://github.com/OomNiel/grumpy-rusty-platform.git
 cd grumpy-rusty-platform
 npm install && npm run compile
 npx vsce package
-code --install-extension grumpy-rusty-platform-0.19.51.vsix
+code --install-extension grumpy-rusty-platform-0.19.53.vsix
 ```
 
 Requirements: VS Code ≥ 1.90.0, Rust toolchain (installed via the extension if missing), Node.js for building.
@@ -304,7 +304,7 @@ The **Weather (YR)** widget shows a forecast for a place the design names. It is
 
 The widget's **Font** is the face every placed value uses. Values carry no degree glyph — ASCII fonts have none — so temperatures read as `21C`. Before the first forecast arrives each value is a dash (`--:--` for sunrise and sunset); a design with no placed readings draws the widget's default card face instead, with its cloud icon and placeholder rows.
 
-**Day buttons.** Ticking **Day buttons** docks a bar along the widget's bottom holding a **Current** and a **Tomorrow** label, each centred in its half of the width: on the board a tap (or click) on either half moves the face to that day's readings. The bar can take a **Button font** of its own — the widget's font otherwise — is drawn in **Button colour** (the panel's text colour by default), and **Button size** magnifies both labels from `0.5` to `4` (default `1`), the bar and its touch targets growing with the larger labels.
+**Day buttons.** Ticking **Day buttons** docks a bar along the widget's bottom holding a **Day 0** and a **Day 1** label, each centred in its half of the width and each button ringed by a one-pixel hairline of its own ink — which turns white for as long as the button is held, the touch showing on the button and not on the widget's border: on the board a tap (or click) on either half moves the face to that day's readings. The bar can take a **Button font** of its own — the widget's font otherwise — is drawn in **Button colour** (the panel's text colour by default), and **Button size** magnifies both labels from `0.5` to `4` (default `1`), the bar and its touch targets growing with the larger labels.
 
 **Markup and the board.** Placed items travel through `src/ui.kdl` in the widget's `fields` attribute as `fields="condition:17,12,14,#e6edf3;wind:10,40,18,#ff0000,1.5,right"` — `id:x,y,size,#rrggbb`, with an optional fifth `text_scale` written only when it is not `1` and an optional sixth `orientation` (`bottom`, `top`, `left` or `right`) written only when it is not `bottom`. The codegen parses it into `WeatherField::new(...)` calls (plus `.with_text_scale(...)` / `.with_orientation(...)` when set), and the board's `YrWeatherWidget` draws each item at its position and size in its own colour with its value on the chosen side, clipping scaled text to the widget. The day-button bar travels as the widget's own attributes — `day_buttons=true` with `button_font`, `button_color` and `button_scale` beside it, each written only once it differs from the default — and the codegen writes `day_button_scale` onto the board's `YrWeatherWidget` when the scale is not `1`; a press inside either half of the drawn bar selects that day and the face redraws with its readings. The generated `ui.rs` declares `HAS_WEATHER` and exposes `set_forecast`; `main.rs` hands the fetched forecast to the design as it arrives and the board repaints with the real readings.
 
@@ -329,6 +329,8 @@ No Pico has an RTC on the chip: `pico` and `pico2` start their clock from **the 
 ### 10.7 Clock designs
 
 A design with a clock starts a serial time listener automatically (host PC time), closes it for Flash/Monitor, and restarts after flash. The hour-number distance inside the tick ring is *Number inset* (character widths, 0.1 steps).
+
+**The hands.** Each of the three hands has its own colour and its own stroke width in pixels: **Hour width**, **Minute width** and **Second width** take `1` to `8`, the shipping `3`, `2` and `1` by default, and a design that names none of them keeps the look it was drawn with. The widths travel in the markup as `hour_width`, `minute_width` and `second_width` — written only once they differ from the default — the canvas draws the same stroke, and the C++ (LVGL) export carries them through its own standing scale (5, 3 and 2 at the defaults).
 
 **The date block.** A clock draws the calendar under its pivot, in this order from the top:
 

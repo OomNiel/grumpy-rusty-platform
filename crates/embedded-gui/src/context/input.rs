@@ -1332,14 +1332,19 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
             // A keypad is a container of keys: the key under the finger shows the press, so the
             // widget's own pressed/focused look would repaint the whole face for no visible change
             // -- and a key tap has to stay a key-sized repaint on a panel this size.
+            //
+            // A weather widget is the same shape of control: the two day buttons are its own, and
+            // the day changes when the finger lifts. Taking the focus for that would brighten the
+            // widget's border white (the focused look) and leave it that way for a tap on one of
+            // its buttons, so the widget itself is not activated at all.
             #[cfg(feature = "rich-widgets")]
-            let is_keypad = matches!(
+            let owns_its_buttons = matches!(
                 self.node(id).map(|node| node.kind),
-                Some(WidgetKind::Keypad(_))
+                Some(WidgetKind::Keypad(_)) | Some(WidgetKind::YrWeather(_))
             );
             #[cfg(not(feature = "rich-widgets"))]
-            let is_keypad = false;
-            if !is_keypad {
+            let owns_its_buttons = false;
+            if !owns_its_buttons {
                 self.dispatch_activation(id, true)?;
             }
             self.update_dial_value_at_pointer(id, x, y)?;
@@ -1350,6 +1355,10 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
             // A keypad marks the key under the finger; the key acts when the finger leaves it.
             #[cfg(feature = "rich-widgets")]
             self.keypad_track(id, x, y)?;
+            // A weather widget marks the day button under the finger; the day changes when the
+            // finger lifts (see `weather_day_release`).
+            #[cfg(feature = "rich-widgets")]
+            self.weather_day_track(id, x, y)?;
             self.pressed = Some(PressTracker {
                 id,
                 start_x: x,
@@ -1432,9 +1441,73 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
         Ok(())
     }
 
+    /// Marks the day button under the finger -- or clears the mark when the finger is on neither.
+    ///
+    /// The touch belongs to the button, never to the widget: the widget's own border keeps the
+    /// design's colour while a finger is on the bar, and the button under the finger trades its ink
+    /// outline for a white one so the touch is visible where it landed. The mark follows the finger
+    /// across the bar and is cleared when it lifts (see `weather_day_clear`).
+    #[cfg(feature = "rich-widgets")]
+    fn weather_day_track(&mut self, id: WidgetId, x: i32, y: i32) -> Result<(), GuiError> {
+        use crate::widgets::WidgetKind;
+
+        // The node decides whether it is a weather widget with the bar placed, and which half of
+        // it the finger is on, exactly as the renderer lays the buttons out.
+        let touched = {
+            let Some(node) = self.node(id) else {
+                return Ok(());
+            };
+            let WidgetKind::YrWeather(widget) = node.kind else {
+                return Ok(());
+            };
+            if !widget.day_buttons {
+                return Ok(());
+            }
+            let style = node.style.resolve(VisualState::Normal);
+            let inner = Block::styled(style).inner(node.rect);
+            let font = widget.button_font.unwrap_or(style.font);
+            let touched = widget.day_button_at(inner, font, x, y);
+            if widget.touched_day() == touched {
+                return Ok(());
+            }
+            touched
+        };
+        let rect = self.absolute_rect(id);
+        let Some(node) = self.node_mut(id) else {
+            return Ok(());
+        };
+        let node_rect = node.rect;
+        if let WidgetKind::YrWeather(widget) = &mut node.kind {
+            widget.set_touched_day(touched);
+        }
+        self.dirty.add(rect.unwrap_or(node_rect))?;
+        Ok(())
+    }
+
+    /// Takes the touch mark off a weather widget's day buttons: the finger has left the bar.
+    #[cfg(feature = "rich-widgets")]
+    fn weather_day_clear(&mut self, id: WidgetId) -> Result<(), GuiError> {
+        use crate::widgets::WidgetKind;
+
+        let rect = self.absolute_rect(id);
+        let Some(node) = self.node_mut(id) else {
+            return Ok(());
+        };
+        let node_rect = node.rect;
+        let WidgetKind::YrWeather(widget) = &mut node.kind else {
+            return Ok(());
+        };
+        if widget.touched_day().is_none() {
+            return Ok(());
+        }
+        widget.set_touched_day(None);
+        self.dirty.add(rect.unwrap_or(node_rect))?;
+        Ok(())
+    }
+
     /// A tap on one of a weather widget's day buttons shows that day's readings.
     ///
-    /// The widget draws its Current/Tomorrow pair when the design placed the buttons; a finger that
+    /// The widget draws its Day 0/Day 1 pair when the design placed the buttons; a finger that
     /// lifts on one of them moves the face to that day, so every value it draws afterwards reads
     /// from that day. Like the keypad's keys, a tap is a touch that ended where it began: a drag
     /// across the bar (a flick past the 6-pixel gesture threshold) changes nothing.
@@ -1445,6 +1518,9 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
     ) -> Result<(), GuiError> {
         use crate::widgets::{WeatherDay, WidgetKind};
 
+        // Whatever the touch turns out to be, the button under it gives up its white outline now
+        // that the finger has lifted.
+        self.weather_day_clear(pressed.id)?;
         let moved_from_start = (pressed.last_x - pressed.start_x).unsigned_abs()
             + (pressed.last_y - pressed.start_y).unsigned_abs();
         if moved_from_start >= 6 {
@@ -1496,6 +1572,10 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
         // A finger that slides across a keypad takes the key it is over with it.
         #[cfg(feature = "rich-widgets")]
         self.keypad_track(pressed.id, x, y)?;
+        // The same goes for a weather widget's day buttons: the touch mark follows the finger,
+        // while the day itself still changes only on a tap (see `weather_day_release`).
+        #[cfg(feature = "rich-widgets")]
+        self.weather_day_track(pressed.id, x, y)?;
         // A weather widget's day buttons change the day only when they are tapped, not when a
         // finger drags across them (see `weather_day_release`).
         #[allow(unused_variables)]
@@ -3317,7 +3397,7 @@ mod slider_touch_tests {
 /// A finger on a weather widget's day buttons, through the same events the generated `pointer()`
 /// sends.
 ///
-/// The widget draws a Current/Tomorrow bar along its bottom when the design places one; these drive
+/// The widget draws a Day 0/Day 1 bar along its bottom when the design places one; these drive
 /// the same events a touch on the panel sends, and hold the hit to the promise the renderer makes --
 /// the bar a finger presses is the bar it saw, and a drag across the bar changes nothing.
 #[cfg(all(test, feature = "rich-widgets"))]
@@ -3329,6 +3409,7 @@ mod weather_day_button_tests {
     use crate::widget::WidgetId;
     use crate::widgets::{WeatherDay, WeatherForecast, YrWeatherWidget, WidgetKind};
     use crate::GuiContext;
+    use embedded_graphics_core::pixelcolor::{Rgb565, RgbColor};
 
     type Ctx = GuiContext<'static, 32, 64, 16>;
 
@@ -3351,6 +3432,9 @@ mod weather_day_button_tests {
             fetched: true,
         };
         widget.day_buttons = true;
+        // The bar wears an ink of its own, so a test can tell a button's outline from the white
+        // one a touch paints on it -- and from the panel's white text.
+        widget.button_color = Some(Rgb565::new(0, 63, 0));
         let id = ctx.add_yr_weather_styled(Rect::new(0, 0, 100, 60), widget, Style::panel()).unwrap();
         (ctx, id)
     }
@@ -3394,6 +3478,77 @@ mod weather_day_button_tests {
         assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "the right half shows tomorrow");
         tap(&mut ctx, 25);
         assert_eq!(shown(&ctx, id), WeatherDay::Today, "and the left half shows today again");
+    }
+
+    /// A touch on a day button is the button's, not the widget's: the widget's own border keeps the
+    /// design's colour and the button under the finger answers with a white outline, which goes
+    /// when the finger lifts.
+    ///
+    /// The widget's border used to brighten to white instead -- the focused and pressed faces both
+    /// do (`Style::with_highlighted_outline`) and the focus stayed on the widget afterwards, so one
+    /// tap left the whole card outlined white until something else was touched (reported
+    /// 2027-01-01). The panel's white numerals are why the bar wears a green ink in these tests.
+    #[test]
+    fn a_touch_on_a_day_button_marks_only_that_button() {
+        use crate::test_buffer::TestBuffer;
+
+        // The widget's own border, and the two buttons' outlines: the bar sits at y 47..57 inside
+        // the panel, Day 0 across x 3..50 and Day 1 across x 50..97, so one pixel on each button's
+        // left column is enough to tell all three apart.
+        fn border(ctx: &mut Ctx) -> Option<Rgb565> {
+            let mut buffer = TestBuffer::new(320, 240);
+            ctx.render(&mut buffer).unwrap();
+            buffer.pixel_at(0, 30)
+        }
+        fn day0(ctx: &mut Ctx) -> Option<Rgb565> {
+            let mut buffer = TestBuffer::new(320, 240);
+            ctx.render(&mut buffer).unwrap();
+            buffer.pixel_at(3, 52)
+        }
+        fn day1(ctx: &mut Ctx) -> Option<Rgb565> {
+            let mut buffer = TestBuffer::new(320, 240);
+            ctx.render(&mut buffer).unwrap();
+            buffer.pixel_at(50, 52)
+        }
+
+        let ink = Rgb565::new(0, 63, 0);
+        let (mut ctx, id) = weather();
+        assert_eq!(
+            border(&mut ctx),
+            Some(Style::panel().border.color),
+            "the panel's own border is what the widget wears to begin with"
+        );
+        assert_eq!(day0(&mut ctx), Some(ink), "and both buttons wear their own ink");
+        assert_eq!(day1(&mut ctx), Some(ink));
+
+        // A finger on the Day 1 half: only that button's outline turns white, and the widget is
+        // neither focused nor pressed.
+        point(&mut ctx, 75, 52, PointerState::Pressed);
+        assert_eq!(ctx.focus(), None, "the bar's buttons take no focus");
+        assert_eq!(
+            border(&mut ctx),
+            Some(Style::panel().border.color),
+            "a finger on the bar leaves the widget's own border alone"
+        );
+        assert_eq!(day1(&mut ctx), Some(Rgb565::WHITE), "the touched button turns white");
+        assert_eq!(day0(&mut ctx), Some(ink), "and the other button keeps its ink");
+
+        // Lifting the finger there shows that day and puts the outline back.
+        point(&mut ctx, 75, 52, PointerState::Released);
+        assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "the tap showed the other day");
+        assert_eq!(day1(&mut ctx), Some(ink), "the outline goes with the finger");
+        assert_eq!(day0(&mut ctx), Some(ink));
+        assert_eq!(border(&mut ctx), Some(Style::panel().border.color));
+
+        // A finger that slides onto the other button marks that one instead, and a drag still
+        // changes no day.
+        point(&mut ctx, 75, 52, PointerState::Pressed);
+        point(&mut ctx, 25, 52, PointerState::Moved);
+        assert_eq!(day0(&mut ctx), Some(Rgb565::WHITE), "the mark follows the finger");
+        assert_eq!(day1(&mut ctx), Some(ink), "and leaves the button it was on");
+        point(&mut ctx, 25, 52, PointerState::Released);
+        assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "a flick across the bar is no tap");
+        assert_eq!(day0(&mut ctx), Some(ink), "and the mark is cleared on the release");
     }
 
     #[test]

@@ -12,14 +12,14 @@
 
 use core::fmt::Write as _;
 
-use embedded_graphics_core::pixelcolor::Rgb565;
+use embedded_graphics_core::pixelcolor::{Rgb565, RgbColor};
 use heapless::String;
 
 use crate::{
     block::Block,
     geometry::Rect,
     render::{count_lines, Compositor, RenderCtx, TextAlign, TextStyle, TextWrap, VerticalAlign},
-    style::{VisualState, WidgetStyle},
+    style::{Border, VisualState, WidgetStyle},
 };
 
 /// The sky a YR symbol code describes, reduced to the families the icon distinguishes.
@@ -163,7 +163,7 @@ impl WeatherForecast {
 
 /// Which day of the forecast a widget's face shows.
 ///
-/// The widget starts on [`WeatherDay::Today`]. A touch on the Current or Tomorrow button -- when the
+/// The widget starts on [`WeatherDay::Today`]. A touch on the `Day 0` or `Day 1` button -- when the
 /// design placed the buttons -- moves it, and every value the face draws afterwards reads from the day
 /// it names: the placed items and the card's header and rows alike. The card's two summary rows
 /// ("Today ...", "Tmrw ...") always show their own day, whichever day the face is on.
@@ -320,16 +320,16 @@ fn cardinal(deg: f32) -> &'static str {
 ///
 /// The location lives in the design's KDL and the fetch happens outside the widget, so this is a
 /// wrapper around the [`WeatherForecast`] with a card face drawn in its own cell. The design can also
-/// place a pair of day buttons along the widget's bottom (`day_buttons`): a touch on Current or
-/// Tomorrow moves the face to that day's readings, which is all [`YrWeatherWidget::shown_day`] and
-/// [`YrWeatherWidget::show_day`] keep.
+/// place a pair of day buttons along the widget's bottom (`day_buttons`, labelled `Day 0` and
+/// `Day 1`): a touch on either moves the face to that day's readings, which is all
+/// [`YrWeatherWidget::shown_day`] and [`YrWeatherWidget::show_day`] keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct YrWeatherWidget {
     /// The forecast the widget shows; empty until the first fetch lands.
     pub forecast: WeatherForecast,
     fields: [WeatherField; WEATHER_FIELDS_MAX],
     field_count: u8,
-    /// Whether the Current/Tomorrow button bar is docked along the widget's bottom edge.
+    /// Whether the day-button bar (`Day 0` / `Day 1`) is docked along the widget's bottom edge.
     pub day_buttons: bool,
     /// The face the two button labels are drawn in; the widget's own font when absent.
     pub button_font: Option<crate::font::FontId>,
@@ -341,6 +341,9 @@ pub struct YrWeatherWidget {
     pub day_button_scale: f32,
     /// The day the face shows until a touch on a button moves it.
     shown: WeatherDay,
+    /// The day button the finger is on, if any: it wears a white outline while it is held, so the
+    /// touch shows on the button itself and not on the widget's own border.
+    touched: Option<WeatherDay>,
 }
 
 /// The rect inset by `pad` on every side, empty when the padding does not fit.
@@ -370,9 +373,9 @@ fn scaled_button_line_height(font: crate::font::FontId, scale: f32) -> i32 {
     }
 }
 
-/// The two day-button rects -- Current on the left, Tomorrow on the right -- docked along the
+/// The two day-button rects -- `Day 0` on the left, `Day 1` on the right -- docked along the
 /// bottom of `inner` and filling its width: each button takes half, and the odd pixel of an odd
-/// width goes to Tomorrow. The bar's height is the button font's line height at `scale` plus
+/// width goes to the right-hand one. The bar's height is the button font's line height at `scale` plus
 /// [`DAY_BUTTON_PAD`] on each side, so resizing the widget resizes the buttons, choosing a font
 /// resizes the bar, and magnifying the labels grows the bar and the touch targets with them.
 fn day_button_rects(inner: Rect, font: crate::font::FontId, scale: f32) -> (Rect, Rect) {
@@ -402,6 +405,7 @@ impl YrWeatherWidget {
             button_color: None,
             day_button_scale: 1.0,
             shown: WeatherDay::Today,
+            touched: None,
         }
     }
 
@@ -419,7 +423,7 @@ impl YrWeatherWidget {
         self.field_count as usize
     }
 
-    /// The day the face shows: today until a touch on the Tomorrow button moves it.
+    /// The day the face shows: today until a touch on the `Day 1` button moves it.
     pub const fn shown_day(&self) -> WeatherDay {
         self.shown
     }
@@ -427,6 +431,20 @@ impl YrWeatherWidget {
     /// Moves the face to `day`; the next render draws that day's readings.
     pub const fn show_day(&mut self, day: WeatherDay) {
         self.shown = day;
+    }
+
+    /// The day button the finger is on, when one is: it is outlined white while it is held.
+    pub const fn touched_day(&self) -> Option<WeatherDay> {
+        self.touched
+    }
+
+    /// Marks the day button under the finger, or clears the mark when the finger is on neither.
+    ///
+    /// The touch belongs to the button, not to the widget: the widget's own border keeps the
+    /// design's colour while a finger is on the bar, and only the button that was touched answers
+    /// with a white outline. The touch layer sets this on the press and clears it on the release.
+    pub const fn set_touched_day(&mut self, day: Option<WeatherDay>) {
+        self.touched = day;
     }
 
     /// The forecast of the day the face shows.
@@ -472,6 +490,14 @@ impl YrWeatherWidget {
         D: embedded_graphics_core::draw_target::DrawTarget<Color = Rgb565>,
         C: Compositor<D>,
     {
+        // The day buttons are the widget's own controls, so a finger on the bar is not the widget
+        // being pressed: the pressed face's brightened outline would repaint the whole card white
+        // for as long as the button was held. The button itself shows the touch instead (see
+        // `render_day_buttons`), and the widget keeps its own border.
+        let state = match state {
+            VisualState::Pressed => VisualState::Normal,
+            other => other,
+        };
         let resolved = style.resolve(state);
         Block::styled(resolved).render(rect, ctx)?;
         let inner = Block::styled(resolved).inner(rect);
@@ -504,10 +530,15 @@ impl YrWeatherWidget {
         self.render_card(ctx, face, resolved.font, resolved.text)
     }
 
-    /// The Current/Tomorrow pair docked along the bottom of the widget: each label centred in its
-    /// half of the bar, in the button font and the button's ink. The bar fills the widget's width
-    /// and its height follows the font and the scale the labels wear, so the buttons resize with
-    /// the widget, with the face they wear, and with [`day_button_scale`](Self::day_button_scale).
+    /// The `Day 0` / `Day 1` pair docked along the bottom of the widget: each label centred in its
+    /// half of the bar and each button ringed by a hairline of its own ink, both in the button font
+    /// and the button's ink. The bar fills the widget's width and its height follows the font and
+    /// the scale the labels wear, so the buttons resize with the widget, with the face they wear,
+    /// and with [`day_button_scale`](Self::day_button_scale).
+    ///
+    /// The button a finger is on ([`touched`](Self::touched_day)) trades its ink outline for a white
+    /// one, which is the only thing a touch changes about the bar's colours: the widget's own border
+    /// is the design's throughout, and the touch is the button's to show.
     fn render_day_buttons<D, C>(
         &self,
         ctx: &mut RenderCtx<'_, D, C>,
@@ -520,11 +551,22 @@ impl YrWeatherWidget {
         C: Compositor<D>,
     {
         let scale = self.day_button_scale;
-        let (current, tomorrow) = day_button_rects(inner, font, scale);
-        for (button, label) in [(current, "Current"), (tomorrow, "Tomorrow")] {
+        let (day0, day1) = day_button_rects(inner, font, scale);
+        for (day, button, label) in [
+            (WeatherDay::Today, day0, "Day 0"),
+            (WeatherDay::Tomorrow, day1, "Day 1"),
+        ] {
             if button.w == 0 || button.h == 0 {
                 continue;
             }
+            // One pixel all the way round, drawn under the label so a magnified label that reaches
+            // the ring stays legible: the button's own ink, or white while the finger is on it.
+            let outline = if self.touched == Some(day) {
+                Rgb565::WHITE
+            } else {
+                color
+            };
+            ctx.stroke_rect(button, Border::one(outline))?;
             if (scale - 1.0).abs() < 0.001 {
                 ctx.draw_text_in(
                     button,
@@ -660,7 +702,7 @@ impl YrWeatherWidget {
             return self.render_waiting(ctx, inner, font, color);
         }
         // The header and the readings read from the day the face shows -- today until a touch on
-        // the Tomorrow button moves it -- while the two summary rows below always show their own.
+        // the `Day 1` button moves it -- while the two summary rows below always show their own.
         let day = self.shown();
         let content = inset(inner, 3);
         if content.is_empty() {
@@ -1022,6 +1064,9 @@ where
         return Ok(());
     }
     let base = super::clock::label_block(font, 1);
+    // `pen` and `base` are in the font's own pixels; the one multiplication by `scale` happens where
+    // each glyph pixel lands, so a magnified character steps by `advance * scale` -- not by the
+    // square of it, which ran the tail of every label out of the box the caller reserved.
     let mut pen = 0.0f32;
     for ch in text.chars() {
         let mut pixels: heapless::Vec<(i32, i32), 256> = heapless::Vec::new();
@@ -1048,7 +1093,7 @@ where
                 )?;
             }
         }
-        pen += font.advance() as f32 * scale;
+        pen += font.advance() as f32;
     }
     Ok(())
 }
@@ -1582,25 +1627,119 @@ mod tests {
         };
         widget.day_buttons = true;
         let area = Rect::new(0, 0, 140, 90);
+        let style = WidgetStyle::new(Style::label());
+        let resolved = style.resolve(VisualState::Normal);
+        let inner = crate::Block::styled(resolved).inner(area);
+        let (day0, day1) = day_button_rects(inner, resolved.font, 1.0);
         let mut buffer = TestBuffer::new(area.w, area.h);
         let mut ctx = RenderCtx::new(&mut buffer, area);
-        widget
-            .render(&mut ctx, area, WidgetStyle::new(Style::label()), VisualState::Normal)
-            .unwrap();
+        widget.render(&mut ctx, area, style, VisualState::Normal).unwrap();
 
-        // The card is inset above the bar, so the bottom rows of the cell carry only the two
-        // labels -- Style::label's ink is white, the same the card test counts.
+        // The card is inset above the bar, so the inside of the two buttons carries only the two
+        // labels -- Style::label's ink is white, the same the card test counts. The one-pixel ring
+        // round each button is left out, so the labels have to be what puts ink there.
         let mut ink_in_bar = 0;
-        for y in 78..area.h as i32 {
-            for x in 0..area.w as i32 {
-                if buffer.pixel_at(x, y) == Some(Rgb565::WHITE) {
-                    ink_in_bar += 1;
+        for button in [day0, day1] {
+            for y in (button.y + 1)..(button.bottom() - 1) {
+                for x in (button.x + 1)..(button.right() - 1) {
+                    if buffer.pixel_at(x, y) == Some(Rgb565::WHITE) {
+                        ink_in_bar += 1;
+                    }
                 }
             }
         }
         assert!(
             ink_in_bar > 0,
-            "the Current and Tomorrow labels are drawn in the bar: {ink_in_bar} px"
+            "the Day 0 and Day 1 labels are drawn in the bar: {ink_in_bar} px"
+        );
+    }
+
+    #[test]
+    fn each_day_button_is_ringed_by_a_hairline_of_its_ink() {
+        use crate::render::RenderCtx;
+        use crate::style::{Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        let ink = Rgb565::new(31, 0, 0);
+        let mut widget = YrWeatherWidget::new();
+        widget.day_buttons = true;
+        widget.button_color = Some(ink);
+        let area = Rect::new(0, 0, 140, 90);
+        let style = WidgetStyle::new(Style::label());
+        let resolved = style.resolve(VisualState::Normal);
+        let inner = crate::Block::styled(resolved).inner(area);
+        let buttons = day_button_rects(inner, resolved.font, 1.0);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        let mut ctx = RenderCtx::new(&mut buffer, area);
+        widget.render(&mut ctx, area, style, VisualState::Normal).unwrap();
+
+        for button in [buttons.0, buttons.1] {
+            for (x, y) in [
+                (button.x, button.y),
+                (button.right() - 1, button.y),
+                (button.x, button.bottom() - 1),
+                (button.right() - 1, button.bottom() - 1),
+            ] {
+                assert_eq!(
+                    buffer.pixel_at(x, y),
+                    Some(ink),
+                    "the button's corner at {x},{y} is outlined in the button's ink"
+                );
+            }
+            // One pixel, not a filled button: a pixel in from both edges the ink stops, so the
+            // label still has the bar to sit in.
+            assert_ne!(
+                buffer.pixel_at(button.x + 1, button.y + 1),
+                Some(ink),
+                "the outline is a hairline"
+            );
+        }
+    }
+
+    #[test]
+    fn the_touched_button_wears_white_and_the_widget_keeps_its_border() {
+        use crate::render::RenderCtx;
+        use crate::style::{Border, Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        // The pressed state is the one a finger on the bar puts the widget in; its own face must
+        // ignore it -- the pressed style brightens the outline to white -- and the touch has to
+        // show on the button instead, as a white ring round the one the finger is on.
+        let ink = Rgb565::new(0, 63, 0);
+        let border = Rgb565::new(0, 0, 31);
+        let mut widget = YrWeatherWidget::new();
+        widget.day_buttons = true;
+        widget.button_color = Some(ink);
+        widget.set_touched_day(Some(WeatherDay::Tomorrow));
+        let area = Rect::new(0, 0, 140, 90);
+        let mut style = Style::label();
+        style.border = Border::one(border);
+        let style = WidgetStyle::new(style);
+        let resolved = style.resolve(VisualState::Normal);
+        let inner = crate::Block::styled(resolved).inner(area);
+        let (day0, day1) = day_button_rects(inner, resolved.font, 1.0);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        let mut ctx = RenderCtx::new(&mut buffer, area);
+        widget
+            .render(&mut ctx, area, style, VisualState::Pressed)
+            .unwrap();
+
+        assert_eq!(
+            buffer.pixel_at(0, 45),
+            Some(border),
+            "the widget's border is the design's, pressed or not"
+        );
+        assert_eq!(
+            buffer.pixel_at(day0.x, day0.y),
+            Some(ink),
+            "the button the finger is not on keeps its ink outline"
+        );
+        assert_eq!(
+            buffer.pixel_at(day1.x, day1.y),
+            Some(Rgb565::WHITE),
+            "the button the finger is on wears a white one"
         );
     }
 
@@ -1636,9 +1775,11 @@ mod tests {
             .render(&mut ctx, area, WidgetStyle::new(Style::label()), VisualState::Normal)
             .unwrap();
 
+        // The strip is read inside the 2x bar's ring and beside its outer columns, so what is
+        // counted there is the magnified labels and not the buttons' own hairline.
         let mut ink_in_the_new_strip = 0;
-        for y in tall.y..native.y {
-            for x in 0..area.w as i32 {
+        for y in (tall.y + 1)..native.y {
+            for x in 1..(area.w as i32 - 1) {
                 if buffer.pixel_at(x, y) == Some(Rgb565::WHITE) {
                     ink_in_the_new_strip += 1;
                 }
@@ -1648,6 +1789,35 @@ mod tests {
             ink_in_the_new_strip > 0,
             "the 2x labels reach into the strip the 1x bar leaves to the card: {ink_in_the_new_strip} px"
         );
+    }
+
+    #[test]
+    fn a_magnified_line_steps_by_the_scaled_advance() {
+        use crate::render::RenderCtx;
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        // The box the canvas gives a magnified line is `chars * advance * scale` wide. A pen that
+        // multiplied the scale a second time stepped two characters `advance * 4` apart at 2x, so
+        // everything after the first glyph ran out of that box and was cut.
+        let colour = Rgb565::new(31, 0, 0);
+        let font = crate::font::FontId::Tiny3x5;
+        let area = Rect::new(0, 0, 120, 20);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        let mut ctx = RenderCtx::new(&mut buffer, area);
+        draw_scaled_text_in(&mut ctx, area, "00", font, colour, 2.0).unwrap();
+
+        let mut max_x = -1;
+        for y in 0..area.h as i32 {
+            for x in 0..area.w as i32 {
+                if buffer.pixel_at(x, y) == Some(colour) {
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        // Two three-pixel-wide glyphs stepping by Tiny3x5's advance of 4 at 2x: the last ink column
+        // is `(4 + 3) * 2 - 1 = 13`, inside the 16-pixel box the caller reserved for them.
+        assert_eq!(max_x, 13, "the second glyph starts one scaled advance after the first");
     }
 
     #[test]

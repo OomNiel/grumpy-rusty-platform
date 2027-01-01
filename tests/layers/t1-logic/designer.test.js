@@ -1513,6 +1513,10 @@ test('a triangle\'s six points are one group of optional properties', () => {
         'date_color', 'date_font', 'date_offset', 'day', 'day_size', 'month', 'month_size',
         'show_date', 'show_month', 'show_weekday', 'weekday_size', 'year',
     ];
+    // The clock's hand widths followed the same story as the weather's day buttons: the crate
+    // defaults them (3, 2 and 1 pixels), so a design drawn before they existed names none of them
+    // and keeps the look it was drawn with.
+    const CLOCK_HAND_NAMES = ['hour_width', 'minute_width', 'second_width'];
     const STATUS_BAR_NAMES = [
         'label', 'show_clock', 'clock_align', 'show_battery', 'battery_align', 'font_scale',
         'label_color', 'clock_color', 'battery_color', 'battery_pin', 'battery_scale',
@@ -1536,13 +1540,14 @@ test('a triangle\'s six points are one group of optional properties', () => {
             'navigate_to',
             ...TRIANGLE_POINT_NAMES,
             ...CLOCK_DATE_NAMES,
+            ...CLOCK_HAND_NAMES,
             ...STATUS_BAR_NAMES,
             ...BUTTON_LABEL_NAMES,
             ...WEATHER_NAMES,
         ]
             .sort()
             .join(','),
-        'the points, the superseded box size, the navigate target, the clock date fields, the status bar features, a button\'s per-state label colours and the weather widget\'s font, day buttons and their size are the only optional properties',
+        'the points, the superseded box size, the navigate target, the clock date fields and hand widths, the status bar features, a button\'s per-state label colours and the weather widget\'s font, day buttons and their size are the only optional properties',
     );
 });
 
@@ -1845,7 +1850,17 @@ test('a clock says the time it shows, and the colours of its hands and ticks', (
     contains(kdl, 'label_color="#ffffff"', 'the numerals have a colour');
     contains(kdl, 'label_scale=1', 'and a size');
     contains(kdl, 'show_labels=true');
+    contains(kdl, 'hour_width=3', 'a fresh clock draws each hand at its shipping width');
+    contains(kdl, 'minute_width=2');
+    contains(kdl, 'second_width=1');
     equal(validateDocument(document(0, [clock])).length, 0, 'a dropped clock is a valid design');
+
+    clock.props.hour_width = 6;
+    clock.props.second_width = 2;
+    const widened = emitKdl(document(0, [clock]));
+    contains(widened, 'hour_width=6', 'a widened hour hand reaches the markup');
+    contains(widened, 'second_width=2', 'and so does the widened second hand');
+    contains(widened, 'minute_width=2', 'the untouched hand keeps its shipping width in the markup');
 
     clock.props.label_scale = 5;
     const problems = validateDocument(document(0, [clock]));

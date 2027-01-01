@@ -1177,7 +1177,7 @@ fn a_clock_reaches_the_builder_with_its_time_and_colours() {
         r##"
 screen id="ClockFace" width=200 height=200 {
     grid cols="200px" rows="200px" gap=0 padding=0 {
-        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 hour_color="#ff0000" second_color="#00ff00" label_scale=2 label_inset=0.7 show_labels=false
+        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 hour_color="#ff0000" second_color="#00ff00" hour_width=5 label_scale=2 label_inset=0.7 show_labels=false
     }
 }
 "##,
@@ -1200,6 +1200,10 @@ screen id="ClockFace" width=200 height=200 {
         "and the second hand's:\n{rust_code}"
     );
     assert!(
+        rust_code.contains("hour_width: 5, minute_width: 2, second_width: 1"),
+        "and the hands' widths, the unnamed ones at the crate's own:\n{rust_code}"
+    );
+    assert!(
         rust_code.contains("label_scale: 2") && rust_code.contains("show_labels: false"),
         "and the numerals' size and switch:\n{rust_code}"
     );
@@ -1217,7 +1221,7 @@ screen id="ClockFace" width=200 height=200 {
     let screen = parse_kdl_screen(
         r##"screen id="ClockFace" width=200 height=200 {
     grid cols="200px" rows="200px" gap=0 padding=0 {
-        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 label_scale=2 label_inset=0.7 show_labels=false
+        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 hour_width=5 label_scale=2 label_inset=0.7 show_labels=false
     }
 }"##,
     )
@@ -1225,6 +1229,7 @@ screen id="ClockFace" width=200 height=200 {
     let kdl = serialize_kdl_screen(&screen);
     assert!(kdl.contains("clock"), "the clock is written back:\n{kdl}");
     assert!(kdl.contains("hour=7"), "with its time:\n{kdl}");
+    assert!(kdl.contains("hour_width=5"), "and its hands' widths:\n{kdl}");
     assert!(kdl.contains("label_scale=2"), "and its label size:\n{kdl}");
     assert!(kdl.contains("label_inset=0.7"), "and its inset:\n{kdl}");
 }
@@ -1314,6 +1319,10 @@ screen id="ClockFace" width=200 height=200 {
     assert!(
         rust_code.contains("label_inset: 0.5"),
         "an omitted inset is the half-character one:\n{rust_code}"
+    );
+    assert!(
+        rust_code.contains("hour_width: 3, minute_width: 2, second_width: 1"),
+        "and an omitted width set is the shipping 3, 2 and 1:\n{rust_code}"
     );
 }
 

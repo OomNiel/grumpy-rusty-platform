@@ -145,6 +145,7 @@ const OWN_STYLE: Record<string, string> = {
     content_indicator: 'panel',
     crumbs: 'panel',
     crumbs_indicator: 'panel',
+    yr_weather: 'panel',
 };
 
 export function ownStyleOf(tag: string): string {

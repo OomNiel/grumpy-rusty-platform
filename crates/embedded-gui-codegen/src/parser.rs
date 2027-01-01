@@ -662,6 +662,11 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
             let date_box_opacity = get_i64_prop(node, "date_box_opacity")
                 .unwrap_or(100)
                 .clamp(0, 100) as u8;
+            // The hands' widths in pixels. The crate draws 3, 2 and 1; a design that names none
+            // keeps those, and a hand of no width at all is no hand -- one pixel is the floor.
+            let hour_width = get_i64_prop(node, "hour_width").unwrap_or(3).clamp(1, 8) as u8;
+            let minute_width = get_i64_prop(node, "minute_width").unwrap_or(2).clamp(1, 8) as u8;
+            let second_width = get_i64_prop(node, "second_width").unwrap_or(1).clamp(1, 8) as u8;
             WidgetDef::Clock {
                 id,
                 hour,
@@ -673,6 +678,9 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
                 hour_color: get_string_prop(node, "hour_color").map(str::to_string),
                 minute_color: get_string_prop(node, "minute_color").map(str::to_string),
                 second_color: get_string_prop(node, "second_color").map(str::to_string),
+                hour_width,
+                minute_width,
+                second_width,
                 hour_tick_color: get_string_prop(node, "hour_tick_color").map(str::to_string),
                 minute_tick_color: get_string_prop(node, "minute_tick_color").map(str::to_string),
                 label_color: get_string_prop(node, "label_color").map(str::to_string),
@@ -710,7 +718,7 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
             let fields = get_string_prop(node, "fields")
                 .map(parse_weather_fields)
                 .unwrap_or_default();
-            // The day buttons are placed by the design: the tick box docks the Current/Tomorrow
+            // The day buttons are placed by the design: the tick box docks the Day 0/Day 1
             // bar along the widget's bottom, and the optional properties give the labels their own
             // face, ink and size. A widget that names none keeps the crate's defaults.
             let day_buttons = get_bool_prop(node, "day_buttons").unwrap_or(false);

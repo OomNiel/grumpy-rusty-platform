@@ -674,6 +674,15 @@ function clockBlock(widget: DesignerWidget, document: DesignerDocument): string 
     const hourColour = colourLiteral(widget.props.hour_color) ?? 'lv_color_hex(0xFFFFFF)';
     const minuteColour = colourLiteral(widget.props.minute_color) ?? 'lv_color_hex(0xFFFFFF)';
     const secondColour = colourLiteral(widget.props.second_color) ?? 'lv_color_hex(0xFF0000)';
+    // LVGL rasterises lines differently from the crate -- the exporter's standing 5, 3 and 2 are
+    // its way of drawing the crate's 3, 2 and 1 -- so each hand's width rides its own standing
+    // ratio: at the defaults the emitted numbers are exactly 5, 3 and 2, and a hand the design
+    // widened is emitted wider here too.
+    const handWidth = (name: string, fallback: number, ratio: number): number =>
+        Math.max(1, Math.round(numberProp(widget, name, fallback) * ratio));
+    const hourWidth = handWidth('hour_width', 3, 5 / 3);
+    const minuteWidth = handWidth('minute_width', 2, 1.5);
+    const secondWidth = handWidth('second_width', 1, 2);
     const majorColour = colourLiteral(widget.props.hour_tick_color) ?? 'lv_color_hex(0x808080)';
     const minorColour = colourLiteral(widget.props.minute_tick_color) ?? 'lv_color_hex(0x525252)';
     const labelColour = colourLiteral(widget.props.label_color) ?? 'lv_color_hex(0xFFFFFF)';
@@ -762,13 +771,13 @@ function clockBlock(widget: DesignerWidget, document: DesignerDocument): string 
     lines.push(
         `    clock_${id}.hourHand = lv_line_create(parent);`,
         `    lv_obj_set_style_line_color(clock_${id}.hourHand, ${hourColour}, 0);`,
-        `    lv_obj_set_style_line_width(clock_${id}.hourHand, 5, 0);`,
+        `    lv_obj_set_style_line_width(clock_${id}.hourHand, ${hourWidth}, 0);`,
         `    clock_${id}.minuteHand = lv_line_create(parent);`,
         `    lv_obj_set_style_line_color(clock_${id}.minuteHand, ${minuteColour}, 0);`,
-        `    lv_obj_set_style_line_width(clock_${id}.minuteHand, 3, 0);`,
+        `    lv_obj_set_style_line_width(clock_${id}.minuteHand, ${minuteWidth}, 0);`,
         `    clock_${id}.secondHand = lv_line_create(parent);`,
         `    lv_obj_set_style_line_color(clock_${id}.secondHand, ${secondColour}, 0);`,
-        `    lv_obj_set_style_line_width(clock_${id}.secondHand, 2, 0);`,
+        `    lv_obj_set_style_line_width(clock_${id}.secondHand, ${secondWidth}, 0);`,
         `    ui_clock_hands(&clock_${id});`,
     );
     // The date block comes last so it paints over the hands, exactly as the crate orders it.

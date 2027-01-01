@@ -82,7 +82,9 @@ const MONTH_NAMES: [&str; 12] = [
 /// A clock face showing `hour:minute:second`.
 ///
 /// Every colour is a field because each is the design's to choose: three hands, the ticks of two
-/// lengths, and the numerals. The numerals' face comes from the widget's style (`style.font`), their
+/// lengths, and the numerals. Each hand's stroke width is a field too, in pixels, because a design
+/// may want a stubby hour hand or a bold second needle; the defaults are the shipping 3, 2 and 1.
+/// The numerals' face comes from the widget's style (`style.font`), their
 /// size from [`Self::label_scale`], which magnifies every glyph pixel -- the built-in faces are fixed
 /// bitmaps, so a scale is the only honest way to offer a size that is independent of the face.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +104,12 @@ pub struct ClockWidget {
     pub hour_color: Rgb565,
     pub minute_color: Rgb565,
     pub second_color: Rgb565,
+    /// The hour hand's stroke width, in pixels; `3` is the shipping width.
+    pub hour_width: u8,
+    /// The minute hand's stroke width, in pixels; `2` is the shipping width.
+    pub minute_width: u8,
+    /// The second hand's stroke width, in pixels; `1` is the shipping width.
+    pub second_width: u8,
     /// The twelve long ticks.
     pub hour_tick_color: Rgb565,
     /// The forty-eight short ones between them.
@@ -168,6 +176,9 @@ impl ClockWidget {
             hour_color: Rgb565::WHITE,
             minute_color: Rgb565::WHITE,
             second_color: Rgb565::CSS_RED,
+            hour_width: 3,
+            minute_width: 2,
+            second_width: 1,
             hour_tick_color: Rgb565::CSS_GRAY,
             minute_tick_color: Rgb565::new(10, 20, 10),
             label_color: Rgb565::WHITE,
@@ -290,13 +301,23 @@ impl ClockWidget {
     fn hand_spec(&self) -> [(f32, f32, u8); 3] {
         let hour_value = (self.hour % 12) as f32 + self.minute as f32 / 60.0;
         let minute_value = self.minute as f32 + if self.second >= 30 { 0.5 } else { 0.0 };
+        // The widths are the design's own fields; a zero would be no hand at all, so every width
+        // is floored at one pixel. The damage walks this spec, so a wider hand damages more.
         [
-            (self.hand_angle(hour_value, HOUR_STEP), 0.50f32, 3u8),
-            (self.hand_angle(minute_value, MINUTE_STEP), 0.72f32, 2u8),
+            (
+                self.hand_angle(hour_value, HOUR_STEP),
+                0.50f32,
+                self.hour_width.max(1),
+            ),
+            (
+                self.hand_angle(minute_value, MINUTE_STEP),
+                0.72f32,
+                self.minute_width.max(1),
+            ),
             (
                 self.hand_angle(self.second as f32, MINUTE_STEP),
                 0.88f32,
-                1u8,
+                self.second_width.max(1),
             ),
         ]
     }
@@ -1225,6 +1246,53 @@ mod tests {
         assert_eq!(hour_angle(spec(10, 10, 0)), hour_angle(spec(10, 10, 59)));
         // ... and the minute rolling over is what moves it.
         assert_ne!(hour_angle(spec(10, 10, 59)), hour_angle(spec(10, 11, 0)));
+    }
+
+    /// Each hand draws at the width the design gave it.
+    ///
+    /// The widths are fields because a design may want a stubby hour hand or a bold second needle;
+    /// the defaults are the shipping 3, 2 and 1, and a zero would be no hand at all -- the spec
+    /// floors every width at one pixel. The damage walks the spec, so a wider hand damages at
+    /// least the pixels the narrow one did.
+    #[test]
+    fn each_hand_draws_at_the_width_the_design_gave_it() {
+        let widths = |clock: &ClockWidget| {
+            let spec = clock.hand_spec();
+            [spec[0].2, spec[1].2, spec[2].2]
+        };
+        let mut clock = ClockWidget::new(10, 10, 0);
+        assert_eq!(widths(&clock), [3, 2, 1], "the shipping widths stand by default");
+
+        clock.hour_width = 6;
+        clock.minute_width = 4;
+        clock.second_width = 2;
+        assert_eq!(widths(&clock), [6, 4, 2], "the design's widths reach the hands");
+
+        clock.second_width = 0;
+        assert_eq!(
+            widths(&clock)[2], 1,
+            "a zero width still draws a one-pixel hand, not none"
+        );
+
+        // The damage follows the width: the hand's box is grown by half the stroke, so the wide
+        // hand's box covers the narrow one's at the same time.
+        let rect = Rect::new(0, 0, 120, 120);
+        let style = Style::new();
+        let narrow = ClockWidget::new(10, 10, 30);
+        let mut wide = narrow;
+        wide.second_width = 8;
+        let narrow_boxes = narrow.hand_boxes(rect, style).unwrap();
+        let wide_boxes = wide.hand_boxes(rect, style).unwrap();
+        let (narrow_angle, narrow_box) = narrow_boxes[2];
+        let (wide_angle, wide_box) = wide_boxes[2];
+        assert_eq!(narrow_angle, wide_angle, "the width moves no angle");
+        assert!(
+            wide_box.x <= narrow_box.x
+                && wide_box.y <= narrow_box.y
+                && wide_box.x + wide_box.w as i32 >= narrow_box.x + narrow_box.w as i32
+                && wide_box.y + wide_box.h as i32 >= narrow_box.y + narrow_box.h as i32,
+            "a wider second hand damages at least the pixels the narrow one did"
+        );
     }
 
     /// A tick damages the second hand alone, except on the two ticks a minute that move the minute

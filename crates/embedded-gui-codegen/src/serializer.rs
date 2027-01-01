@@ -384,6 +384,9 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                 hour_color,
                 minute_color,
                 second_color,
+                hour_width,
+                minute_width,
+                second_width,
                 hour_tick_color,
                 minute_tick_color,
                 label_color,
@@ -422,7 +425,7 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                 };
                 let _ = writeln!(
                     &mut out,
-                    "        clock{} hour={} minute={} second={} year={} month={} day={}{}{}{}{}{}{} label_scale={} label_inset={:.1} show_labels={}{}{} weekday_scale={} month_scale={} day_scale={} date_offset={} show_weekday={} show_month={} show_date={}{}{} date_box_border_width={} date_box_radius={} date_box_opacity={}{} col={} row={}",
+                    "        clock{} hour={} minute={} second={} year={} month={} day={}{}{}{}{}{}{} hour_width={} minute_width={} second_width={} label_scale={} label_inset={:.1} show_labels={}{}{} weekday_scale={} month_scale={} day_scale={} date_offset={} show_weekday={} show_month={} show_date={}{}{} date_box_border_width={} date_box_radius={} date_box_opacity={}{} col={} row={}",
                     id_attr,
                     hour,
                     minute,
@@ -436,6 +439,9 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                     colour(hour_tick_color, "hour_tick_color"),
                     colour(minute_tick_color, "minute_tick_color"),
                     colour(label_color, "label_color"),
+                    hour_width,
+                    minute_width,
+                    second_width,
                     label_scale,
                     label_inset,
                     show_labels,

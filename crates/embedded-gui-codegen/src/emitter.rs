@@ -420,6 +420,9 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                 hour_color,
                 minute_color,
                 second_color,
+                hour_width,
+                minute_width,
+                second_width,
                 hour_tick_color,
                 minute_tick_color,
                 label_color,
@@ -476,8 +479,9 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                 let day_scale_literal = float_literal(*day_scale);
                 let _ = writeln!(
                     &mut out,
-                    "        let {} = gui.add_clock_styled(cells[{}], ClockWidget {{ hour: {}, minute: {}, second: {}, year: {}, month: {}, day: {}, hour_color: {}, minute_color: {}, second_color: {}, hour_tick_color: {}, minute_tick_color: {}, label_color: {}, label_scale: {}, label_inset: {:.1}, show_labels: {}, date_font: {}, date_color: {}, weekday_scale: {}, month_scale: {}, day_scale: {}, date_offset: {}, show_weekday: {}, show_month: {}, show_date: {}, date_box_fill: {}, date_box_border: {}, date_box_border_width: {}, date_box_radius: {}, date_box_opacity: {} }}, {})?;",
+                    "        let {} = gui.add_clock_styled(cells[{}], ClockWidget {{ hour: {}, minute: {}, second: {}, year: {}, month: {}, day: {}, hour_color: {}, minute_color: {}, second_color: {}, hour_width: {}, minute_width: {}, second_width: {}, hour_tick_color: {}, minute_tick_color: {}, label_color: {}, label_scale: {}, label_inset: {:.1}, show_labels: {}, date_font: {}, date_color: {}, weekday_scale: {}, month_scale: {}, day_scale: {}, date_offset: {}, show_weekday: {}, show_month: {}, show_date: {}, date_box_fill: {}, date_box_border: {}, date_box_border_width: {}, date_box_radius: {}, date_box_opacity: {} }}, {})?;",
                     var_name, idx, hour, minute, second, year, month, day, hour_c, minute_c, second_c,
+                    hour_width, minute_width, second_width,
                     hour_tick, minute_tick, label, label_scale, label_inset, show_labels, date_face,
                     date_c, weekday_scale_literal, month_scale_literal, day_scale_literal, date_offset,
                     show_weekday, show_month, show_date, box_fill, box_border, date_box_border_width,
