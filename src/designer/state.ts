@@ -44,8 +44,10 @@ import type { LcdRotation } from '../display/rotation';
 import type { Rect } from './grid';
 import {
     type WeatherFieldId,
+    type WeatherFieldOrientation,
     type WeatherFieldPlacement,
     WEATHER_FIELD_DEFAULT_COLOR,
+    WEATHER_FIELD_DEFAULT_ORIENTATION,
     WEATHER_FIELD_DEFAULT_SIZE,
     WEATHER_FIELD_DEFAULT_TEXT_SCALE,
     WEATHER_FIELD_MAX_SIZE,
@@ -250,6 +252,7 @@ export function addWeatherField(state: DesignerState, id: string, field: Weather
             size: WEATHER_FIELD_DEFAULT_SIZE,
             color: WEATHER_FIELD_DEFAULT_COLOR,
             text_scale: WEATHER_FIELD_DEFAULT_TEXT_SCALE,
+            orientation: WEATHER_FIELD_DEFAULT_ORIENTATION,
         };
         return { ...widget, fields: [...fields, item] };
     }));
@@ -311,6 +314,24 @@ export function setWeatherFieldTextScale(
         return patchWeatherField(widget, field, {
             text_scale: Math.round(clamped * 100) / 100,
         });
+    }));
+}
+
+/**
+ * Sets a placed item's value-text orientation: the side of the icon the value reads on. A discrete
+ * pick from the panel's list, like the colour input, so no coalescing key.
+ */
+export function setWeatherFieldOrientation(
+    state: DesignerState,
+    id: string,
+    field: WeatherFieldId,
+    orientation: WeatherFieldOrientation,
+): DesignerState {
+    return edit(state, undefined, (document) => withWidget(document, id, (widget) => {
+        if (widget.tag !== 'yr_weather') {
+            return widget;
+        }
+        return patchWeatherField(widget, field, { orientation });
     }));
 }
 

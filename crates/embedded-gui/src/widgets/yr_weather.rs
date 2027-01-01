@@ -161,6 +161,21 @@ impl WeatherForecast {
     }
 }
 
+/// Which day of the forecast a widget's face shows.
+///
+/// The widget starts on [`WeatherDay::Today`]. A touch on the Current or Tomorrow button -- when the
+/// design placed the buttons -- moves it, and every value the face draws afterwards reads from the day
+/// it names: the placed items and the card's header and rows alike. The card's two summary rows
+/// ("Today ...", "Tmrw ...") always show their own day, whichever day the face is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WeatherDay {
+    /// Today's readings.
+    #[default]
+    Today,
+    /// Tomorrow's readings.
+    Tomorrow,
+}
+
 /// One of the readings a weather widget's design can place on its face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherFieldKind {
@@ -202,6 +217,20 @@ impl WeatherFieldKind {
     }
 }
 
+/// The side of an item's icon square its value text hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WeatherFieldOrientation {
+    /// The value below the icon: the side every design drew its values on before this choice existed.
+    #[default]
+    Bottom,
+    /// The value above the icon.
+    Top,
+    /// The value left of the icon, ending at its edge.
+    Left,
+    /// The value right of the icon.
+    Right,
+}
+
 /// One placed reading: its icon square's position inside the widget, its size and its colour.
 ///
 /// `x`/`y` are relative to the widget's top-left, the same coordinates the designer canvas uses.
@@ -219,6 +248,8 @@ pub struct WeatherField {
     pub color: Rgb565,
     /// Magnification of the value text relative to the widget's chosen font (`1.0` is native size).
     pub text_scale: f32,
+    /// The side of the icon square the value text hangs off.
+    pub orientation: WeatherFieldOrientation,
 }
 
 impl WeatherField {
@@ -231,12 +262,19 @@ impl WeatherField {
             size,
             color,
             text_scale: 1.0,
+            orientation: WeatherFieldOrientation::Bottom,
         }
     }
 
     /// Sets the value's text magnification, clamped to the same range the designer offers.
     pub fn with_text_scale(mut self, scale: f32) -> Self {
         self.text_scale = scale.clamp(0.5, 4.0);
+        self
+    }
+
+    /// Sets the side of the icon the value text hangs off, the designer's Orientation choice.
+    pub const fn with_orientation(mut self, orientation: WeatherFieldOrientation) -> Self {
+        self.orientation = orientation;
         self
     }
 
@@ -248,6 +286,7 @@ impl WeatherField {
         size: 0,
         color: Rgb565::new(31, 63, 31),
         text_scale: 1.0,
+        orientation: WeatherFieldOrientation::Bottom,
     };
 }
 
@@ -279,15 +318,29 @@ fn cardinal(deg: f32) -> &'static str {
 
 /// The weather widget: a forecast the application hands it, held until the next fetch.
 ///
-/// There is nothing to configure beyond the forecast itself -- the location lives in the design's
-/// KDL and the fetch happens outside the widget -- so this is a wrapper around the [`WeatherForecast`]
-/// with a card face drawn in its own cell.
+/// The location lives in the design's KDL and the fetch happens outside the widget, so this is a
+/// wrapper around the [`WeatherForecast`] with a card face drawn in its own cell. The design can also
+/// place a pair of day buttons along the widget's bottom (`day_buttons`): a touch on Current or
+/// Tomorrow moves the face to that day's readings, which is all [`YrWeatherWidget::shown_day`] and
+/// [`YrWeatherWidget::show_day`] keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct YrWeatherWidget {
     /// The forecast the widget shows; empty until the first fetch lands.
     pub forecast: WeatherForecast,
     fields: [WeatherField; WEATHER_FIELDS_MAX],
     field_count: u8,
+    /// Whether the Current/Tomorrow button bar is docked along the widget's bottom edge.
+    pub day_buttons: bool,
+    /// The face the two button labels are drawn in; the widget's own font when absent.
+    pub button_font: Option<crate::font::FontId>,
+    /// The buttons' ink; the panel's text colour when absent.
+    pub button_color: Option<Rgb565>,
+    /// How much larger the button labels are drawn -- a magnification like a placed reading's
+    /// [`WeatherField::text_scale`], `1.0` being the face's native size. The bar's height follows
+    /// the scaled line height, so the labels, the bar and the touch targets grow together.
+    pub day_button_scale: f32,
+    /// The day the face shows until a touch on a button moves it.
+    shown: WeatherDay,
 }
 
 /// The rect inset by `pad` on every side, empty when the padding does not fit.
@@ -300,6 +353,43 @@ fn inset(rect: Rect, pad: u32) -> Rect {
     )
 }
 
+/// The padding, in pixels, above and below a day button's label: the bar's height is the button
+/// font's line height plus this on each side, so the bar -- and the two buttons with it -- resize
+/// with the font they wear. The designer canvas mirrors it as `WEATHER_BUTTON_PADDING`.
+const DAY_BUTTON_PAD: i32 = 2;
+
+/// The button label line's height at `scale`: the font's own line height at 1.0, and the same
+/// magnification a placed reading's `text_scale` uses otherwise -- every glyph pixel multiplied
+/// by the scale, plus a pixel of slack the formula's truncation eats.
+fn scaled_button_line_height(font: crate::font::FontId, scale: f32) -> i32 {
+    let line = font.line_height() as i32;
+    if (scale - 1.0).abs() < 0.001 {
+        line
+    } else {
+        (line as f32 * scale + 1.0) as i32
+    }
+}
+
+/// The two day-button rects -- Current on the left, Tomorrow on the right -- docked along the
+/// bottom of `inner` and filling its width: each button takes half, and the odd pixel of an odd
+/// width goes to Tomorrow. The bar's height is the button font's line height at `scale` plus
+/// [`DAY_BUTTON_PAD`] on each side, so resizing the widget resizes the buttons, choosing a font
+/// resizes the bar, and magnifying the labels grows the bar and the touch targets with them.
+fn day_button_rects(inner: Rect, font: crate::font::FontId, scale: f32) -> (Rect, Rect) {
+    let bar_h = (scaled_button_line_height(font, scale) + DAY_BUTTON_PAD * 2).max(0);
+    let bar_top = inner.y + (inner.h as i32 - bar_h).max(0);
+    let half = (inner.w as i32 / 2).max(0);
+    (
+        Rect::new(inner.x, bar_top, half as u32, bar_h as u32),
+        Rect::new(
+            inner.x + half,
+            bar_top,
+            (inner.w as i32 - half).max(0) as u32,
+            bar_h as u32,
+        ),
+    )
+}
+
 impl YrWeatherWidget {
     /// A widget with no forecast yet.
     pub const fn new() -> Self {
@@ -307,6 +397,11 @@ impl YrWeatherWidget {
             forecast: WeatherForecast::empty(),
             fields: [WeatherField::EMPTY; WEATHER_FIELDS_MAX],
             field_count: 0,
+            day_buttons: false,
+            button_font: None,
+            button_color: None,
+            day_button_scale: 1.0,
+            shown: WeatherDay::Today,
         }
     }
 
@@ -322,6 +417,47 @@ impl YrWeatherWidget {
     /// How many readings the design placed.
     pub fn field_count(&self) -> usize {
         self.field_count as usize
+    }
+
+    /// The day the face shows: today until a touch on the Tomorrow button moves it.
+    pub const fn shown_day(&self) -> WeatherDay {
+        self.shown
+    }
+
+    /// Moves the face to `day`; the next render draws that day's readings.
+    pub const fn show_day(&mut self, day: WeatherDay) {
+        self.shown = day;
+    }
+
+    /// The forecast of the day the face shows.
+    fn shown(&self) -> &DayForecast {
+        match self.shown {
+            WeatherDay::Today => &self.forecast.today,
+            WeatherDay::Tomorrow => &self.forecast.tomorrow,
+        }
+    }
+
+    /// Which day button, if any, holds the point `(x, y)` inside `inner`.
+    ///
+    /// The hit is tested against the very rects the renderer draws the buttons in
+    /// ([`day_button_rects`]), at the widget's own [`day_button_scale`](Self::day_button_scale), so
+    /// the button the finger selects is the button it saw. `font` is the resolved button face: the
+    /// widget's own when it names none.
+    pub fn day_button_at(
+        &self,
+        inner: Rect,
+        font: crate::font::FontId,
+        x: i32,
+        y: i32,
+    ) -> Option<WeatherDay> {
+        let (current, tomorrow) = day_button_rects(inner, font, self.day_button_scale);
+        if current.contains(x, y) {
+            Some(WeatherDay::Today)
+        } else if tomorrow.contains(x, y) {
+            Some(WeatherDay::Tomorrow)
+        } else {
+            None
+        }
     }
 
     /// Renders the widget's panel and its weather card.
@@ -342,10 +478,87 @@ impl YrWeatherWidget {
         if inner.is_empty() {
             return Ok(());
         }
+        // The button bar is laid out right under the panel and before the face, so a placed item
+        // dragged over it stays on top the way the canvas draws it; the card is inset above it, so
+        // the two never fight for the same pixels. The bar fills the widget's width and its height
+        // follows the button font and the scale its labels wear, so resizing the widget resizes
+        // the buttons and magnifying the labels grows the bar with them.
+        let button_font = self.button_font.unwrap_or(resolved.font);
+        if self.day_buttons {
+            self.render_day_buttons(
+                ctx,
+                inner,
+                button_font,
+                self.button_color.unwrap_or(resolved.text),
+            )?;
+        }
+        let face = if self.day_buttons {
+            let (current, _) = day_button_rects(inner, button_font, self.day_button_scale);
+            Rect::new(inner.x, inner.y, inner.w, (current.y - inner.y).max(0) as u32)
+        } else {
+            inner
+        };
         if self.field_count > 0 {
             return self.render_fields(ctx, rect, resolved.font);
         }
-        self.render_card(ctx, inner, resolved.font, resolved.text)
+        self.render_card(ctx, face, resolved.font, resolved.text)
+    }
+
+    /// The Current/Tomorrow pair docked along the bottom of the widget: each label centred in its
+    /// half of the bar, in the button font and the button's ink. The bar fills the widget's width
+    /// and its height follows the font and the scale the labels wear, so the buttons resize with
+    /// the widget, with the face they wear, and with [`day_button_scale`](Self::day_button_scale).
+    fn render_day_buttons<D, C>(
+        &self,
+        ctx: &mut RenderCtx<'_, D, C>,
+        inner: Rect,
+        font: crate::font::FontId,
+        color: Rgb565,
+    ) -> Result<(), D::Error>
+    where
+        D: embedded_graphics_core::draw_target::DrawTarget<Color = Rgb565>,
+        C: Compositor<D>,
+    {
+        let scale = self.day_button_scale;
+        let (current, tomorrow) = day_button_rects(inner, font, scale);
+        for (button, label) in [(current, "Current"), (tomorrow, "Tomorrow")] {
+            if button.w == 0 || button.h == 0 {
+                continue;
+            }
+            if (scale - 1.0).abs() < 0.001 {
+                ctx.draw_text_in(
+                    button,
+                    label,
+                    TextStyle::new(color)
+                        .with_font(font)
+                        .with_align(TextAlign::Center)
+                        .with_vertical_align(VerticalAlign::Middle),
+                )?;
+            } else {
+                // The scaled counterpart: the label's box is centred in the button -- its width
+                // the glyphs' magnified advance, its height the scaled line height -- and every
+                // glyph pixel is magnified inside it, clipped to the box the way a placed
+                // reading's value is. A label wider than its half of the bar is cut where the
+                // canvas cuts it.
+                let text_w = (label.chars().count() as f32
+                    * font.advance().max(1) as f32
+                    * scale) as i32;
+                let text_h = scaled_button_line_height(font, scale);
+                let box_x = button.x + ((button.w as i32 - text_w) / 2).max(0);
+                let box_y = button.y + ((button.h as i32 - text_h) / 2).max(0);
+                let box_w = (button.w as i32).min(text_w).max(0) as u32;
+                let box_h = (button.h as i32).min(text_h).max(0) as u32;
+                draw_scaled_text_in(
+                    ctx,
+                    Rect::new(box_x, box_y, box_w, box_h),
+                    label,
+                    font,
+                    color,
+                    scale,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Paints the design's placed readings -- icon and value in each item's own colour -- inside the
@@ -369,8 +582,9 @@ impl YrWeatherWidget {
             let color = field.color;
             match field.kind {
                 WeatherFieldKind::Condition => {
-                    let sky = if self.forecast.fetched && self.forecast.today.valid {
-                        self.forecast.today.sky
+                    let shown = self.shown();
+                    let sky = if self.forecast.fetched && shown.valid {
+                        shown.sky
                     } else {
                         Sky::Clear
                     };
@@ -385,13 +599,37 @@ impl YrWeatherWidget {
                 WeatherFieldKind::Sunrise => horizon_icon(ctx, x, y, s, color, true)?,
                 WeatherFieldKind::Sunset => horizon_icon(ctx, x, y, s, color, false)?,
             }
-            let value = field_value(field.kind, &self.forecast);
-            let width = (rect.right() - x).max(0) as u32;
-            if width > 0 {
-                let scale = field.text_scale.clamp(0.5, 4.0);
+            let value = field_value(field.kind, &self.forecast, self.shown());
+            let scale = field.text_scale.clamp(0.5, 4.0);
+            let text_h = if (scale - 1.0).abs() < 0.001 {
+                line_h
+            } else {
+                (line_h as f32 * scale + 1.0) as i32
+            };
+            // The value's box for the item's orientation: which side of the icon square the text
+            // hangs off, centred on the icon for the two sides. The engine clips every widget to
+            // its own cell, so a value that runs past an edge is cut exactly where the designer
+            // canvas cut it; the box only says where the text starts and how much room it has.
+            let text_w =
+                (value.chars().count() as f32 * font.advance().max(1) as f32 * scale) as i32;
+            let (tx, ty, tw) = match field.orientation {
+                WeatherFieldOrientation::Bottom => (x, y + s + 2, (rect.right() - x).max(0)),
+                WeatherFieldOrientation::Top => (x, y - 2 - text_h, (rect.right() - x).max(0)),
+                WeatherFieldOrientation::Right => {
+                    (x + s + 2, y + (s - text_h) / 2, (rect.right() - (x + s + 2)).max(0))
+                }
+                // Left reads toward its icon: the text ends at the gap, so the box starts at the
+                // gap less the text's width, never left of the widget.
+                WeatherFieldOrientation::Left => {
+                    let start = (x - 2 - text_w).max(rect.x);
+                    (start, y + (s - text_h) / 2, (x - 2 - start).max(0))
+                }
+            };
+            if tw > 0 && text_h > 0 {
+                let value_box = Rect::new(tx, ty, tw as u32, text_h as u32);
                 if (scale - 1.0).abs() < 0.001 {
                     ctx.draw_text_in(
-                        Rect::new(x, y + s + 2, width, line_h as u32),
+                        value_box,
                         value.as_str(),
                         TextStyle::new(color)
                             .with_font(font)
@@ -399,15 +637,7 @@ impl YrWeatherWidget {
                             .with_wrap(TextWrap::None),
                     )?;
                 } else {
-                    let height = (line_h as f32 * scale + 1.0) as u32;
-                    draw_scaled_text_in(
-                        ctx,
-                        Rect::new(x, y + s + 2, width, height.max(1)),
-                        value.as_str(),
-                        font,
-                        color,
-                        scale,
-                    )?;
+                    draw_scaled_text_in(ctx, value_box, value.as_str(), font, color, scale)?;
                 }
             }
         }
@@ -429,7 +659,9 @@ impl YrWeatherWidget {
         if !self.forecast.fetched || !self.forecast.today.valid {
             return self.render_waiting(ctx, inner, font, color);
         }
-        let day = &self.forecast.today;
+        // The header and the readings read from the day the face shows -- today until a touch on
+        // the Tomorrow button moves it -- while the two summary rows below always show their own.
+        let day = self.shown();
         let content = inset(inner, 3);
         if content.is_empty() {
             return Ok(());
@@ -460,20 +692,21 @@ impl YrWeatherWidget {
             }};
         }
         row!(
-            "Wind {:.1} km/h {}",
+            "Wind {:.1}km/h {}",
             day.wind_speed_ms * 3.6,
             cardinal(day.wind_from_deg)
         );
-        row!("Rain {:.1} mm", day.precipitation_mm);
-        row!("Humidity {} %", day.humidity_pct);
-        row!("Pressure {:.0} hPa", day.pressure_hpa);
+        row!("Rain {:.1}mm", day.precipitation_mm);
+        row!("Humidity {}%", day.humidity_pct);
+        row!("Pressure {:.0}hPa", day.pressure_hpa);
         row!("Sunrise {}", sunrise.as_str());
         row!("Sunset {}", sunset.as_str());
+        let today = &self.forecast.today;
         row!(
             "Today {:.0}-{:.0}C {:.1}mm",
-            day.temp_min_c,
-            day.temp_max_c,
-            day.rain24h_mm
+            today.temp_min_c,
+            today.temp_max_c,
+            today.rain24h_mm
         );
         let tomorrow = &self.forecast.tomorrow;
         if tomorrow.valid {
@@ -829,9 +1062,11 @@ fn round_f32(value: f32) -> i32 {
 }
 
 /// The item's value as drawn on the board, in display units, or a dash before the first forecast.
-fn field_value(kind: WeatherFieldKind, forecast: &WeatherForecast) -> String<48> {
-    let fetched = forecast.fetched && forecast.today.valid;
-    let day = &forecast.today;
+///
+/// `day` is the day the face shows -- today or tomorrow, whichever button was last touched -- and
+/// every reading is taken from it.
+fn field_value(kind: WeatherFieldKind, forecast: &WeatherForecast, day: &DayForecast) -> String<48> {
+    let fetched = forecast.fetched && day.valid;
     let mut text: String<48> = String::new();
     match kind {
         WeatherFieldKind::Condition => {
@@ -839,7 +1074,7 @@ fn field_value(kind: WeatherFieldKind, forecast: &WeatherForecast) -> String<48>
         }
         WeatherFieldKind::Precipitation => {
             if fetched {
-                let _ = write!(&mut text, "{:.1} mm", day.precipitation_mm);
+                let _ = write!(&mut text, "{:.1}mm", day.precipitation_mm);
             } else {
                 let _ = write!(&mut text, "--");
             }
@@ -848,7 +1083,7 @@ fn field_value(kind: WeatherFieldKind, forecast: &WeatherForecast) -> String<48>
             if fetched {
                 let _ = write!(
                     &mut text,
-                    "{:.1} km/h {}",
+                    "{:.1}km/h {}",
                     day.wind_speed_ms * 3.6,
                     cardinal(day.wind_from_deg)
                 );
@@ -858,28 +1093,28 @@ fn field_value(kind: WeatherFieldKind, forecast: &WeatherForecast) -> String<48>
         }
         WeatherFieldKind::Temperature => {
             if fetched {
-                let _ = write!(&mut text, "{:.1} C", day.air_temperature_c);
+                let _ = write!(&mut text, "{:.1}C", day.air_temperature_c);
             } else {
                 let _ = write!(&mut text, "--");
             }
         }
         WeatherFieldKind::FeelsLike => {
             if fetched {
-                let _ = write!(&mut text, "{:.1} C", day.feels_like_c);
+                let _ = write!(&mut text, "{:.1}C", day.feels_like_c);
             } else {
                 let _ = write!(&mut text, "--");
             }
         }
         WeatherFieldKind::Humidity => {
             if fetched {
-                let _ = write!(&mut text, "{} %", day.humidity_pct);
+                let _ = write!(&mut text, "{}%", day.humidity_pct);
             } else {
                 let _ = write!(&mut text, "--");
             }
         }
         WeatherFieldKind::Pressure => {
             if fetched {
-                let _ = write!(&mut text, "{:.0} hPa", day.pressure_hpa);
+                let _ = write!(&mut text, "{:.0}hPa", day.pressure_hpa);
             } else {
                 let _ = write!(&mut text, "--");
             }
@@ -1257,6 +1492,165 @@ mod tests {
     }
 
     #[test]
+    fn the_day_buttons_fill_the_width_and_dock_to_the_bottom() {
+        // Medium5x7's line height is 9, so the bar is 9 + 2 * 2 = 13 tall and sits against the
+        // inner rect's bottom edge; each button takes half the width.
+        let inner = Rect::new(0, 0, 100, 60);
+        let (current, tomorrow) = day_button_rects(inner, crate::font::FontId::Medium5x7, 1.0);
+        assert_eq!(current, Rect::new(0, 47, 50, 13));
+        assert_eq!(tomorrow, Rect::new(50, 47, 50, 13));
+        // The bar grows with the font it wears: Mono8x16's line height is 19, so the bar is 23.
+        let (_, big) = day_button_rects(inner, crate::font::FontId::Mono8x16, 1.0);
+        assert_eq!(big.h, 23);
+        assert_eq!(big.y, 37);
+    }
+
+    #[test]
+    fn scaling_the_labels_grows_the_bar_and_the_touch_target_with_it() {
+        // Medium5x7's line height is 9: at 2x the labels stand (9 * 2 + 1) = 19 tall -- the same
+        // magnification formula a placed reading's text_scale uses -- so the bar is 19 + 4 = 23
+        // and docks ten pixels higher than the 1x bar's 13.
+        let inner = Rect::new(0, 0, 100, 60);
+        let (_, big) = day_button_rects(inner, crate::font::FontId::Medium5x7, 2.0);
+        assert_eq!(big, Rect::new(50, 37, 50, 23));
+        // The touch follows the drawn bar: at 2x a point ten pixels up from the bottom is inside
+        // the bar and names its half; at 1x that point is the face above the bar, not a button.
+        let mut widget = YrWeatherWidget::new();
+        widget.day_button_scale = 2.0;
+        assert_eq!(
+            widget.day_button_at(inner, crate::font::FontId::Medium5x7, 20, 40),
+            Some(WeatherDay::Today)
+        );
+        assert_eq!(
+            widget.day_button_at(inner, crate::font::FontId::Medium5x7, 90, 40),
+            Some(WeatherDay::Tomorrow)
+        );
+        let plain = YrWeatherWidget::new();
+        assert_eq!(
+            plain.day_button_at(inner, crate::font::FontId::Medium5x7, 20, 40),
+            None
+        );
+    }
+
+    #[test]
+    fn a_touch_on_each_half_names_its_day() {
+        let widget = YrWeatherWidget::new();
+        let inner = Rect::new(10, 10, 100, 60);
+        let font = crate::font::FontId::Medium5x7;
+        // The bar runs y 57..70: the left half names today, the right tomorrow, and a point above
+        // the bar is no button at all.
+        assert_eq!(widget.day_button_at(inner, font, 20, 60), Some(WeatherDay::Today));
+        assert_eq!(widget.day_button_at(inner, font, 90, 60), Some(WeatherDay::Tomorrow));
+        assert_eq!(widget.day_button_at(inner, font, 20, 30), None);
+    }
+
+    #[test]
+    fn show_day_moves_the_face_between_the_two_days() {
+        let mut widget = YrWeatherWidget::new();
+        assert_eq!(widget.shown_day(), WeatherDay::Today);
+        widget.show_day(WeatherDay::Tomorrow);
+        assert_eq!(widget.shown_day(), WeatherDay::Tomorrow);
+        widget.show_day(WeatherDay::Today);
+        assert_eq!(widget.shown_day(), WeatherDay::Today);
+    }
+
+    #[test]
+    fn the_values_read_from_the_day_the_face_shows() {
+        let forecast = WeatherForecast {
+            today: sample_day(true, 21.5),
+            tomorrow: sample_day(true, 12.0),
+            fetched: true,
+        };
+        let today = field_value(WeatherFieldKind::Temperature, &forecast, &forecast.today);
+        let tomorrow = field_value(WeatherFieldKind::Temperature, &forecast, &forecast.tomorrow);
+        assert!(today.as_str().contains("21.5"), "today: {today}");
+        assert!(tomorrow.as_str().contains("12.0"), "tomorrow: {tomorrow}");
+    }
+
+    #[test]
+    fn the_button_bar_is_drawn_along_the_bottom_of_the_cell() {
+        use crate::render::RenderCtx;
+        use crate::style::{Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        let mut widget = YrWeatherWidget::new();
+        widget.forecast = WeatherForecast {
+            today: sample_day(true, 21.5),
+            tomorrow: sample_day(true, 19.0),
+            fetched: true,
+        };
+        widget.day_buttons = true;
+        let area = Rect::new(0, 0, 140, 90);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        let mut ctx = RenderCtx::new(&mut buffer, area);
+        widget
+            .render(&mut ctx, area, WidgetStyle::new(Style::label()), VisualState::Normal)
+            .unwrap();
+
+        // The card is inset above the bar, so the bottom rows of the cell carry only the two
+        // labels -- Style::label's ink is white, the same the card test counts.
+        let mut ink_in_bar = 0;
+        for y in 78..area.h as i32 {
+            for x in 0..area.w as i32 {
+                if buffer.pixel_at(x, y) == Some(Rgb565::WHITE) {
+                    ink_in_bar += 1;
+                }
+            }
+        }
+        assert!(
+            ink_in_bar > 0,
+            "the Current and Tomorrow labels are drawn in the bar: {ink_in_bar} px"
+        );
+    }
+
+    #[test]
+    fn the_scaled_button_labels_stand_in_a_taller_bar() {
+        use crate::render::RenderCtx;
+        use crate::style::{Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        // The same cell the 1x bar test uses, with the labels magnified 2x: the bar grows with
+        // them, so the rows it newly covers -- the strip between the two bars' tops -- carry
+        // label ink the 1x bar never drew. The card is inset above the taller bar, so nothing
+        // else can put ink there.
+        let mut widget = YrWeatherWidget::new();
+        widget.forecast = WeatherForecast {
+            today: sample_day(true, 21.5),
+            tomorrow: sample_day(true, 19.0),
+            fetched: true,
+        };
+        widget.day_buttons = true;
+        widget.day_button_scale = 2.0;
+        let area = Rect::new(0, 0, 140, 90);
+        let style = WidgetStyle::new(Style::label());
+        let resolved = style.resolve(VisualState::Normal);
+        let inner = crate::Block::styled(resolved).inner(area);
+        let font = resolved.font;
+        let (_, tall) = day_button_rects(inner, font, 2.0);
+        let (_, native) = day_button_rects(inner, font, 1.0);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        let mut ctx = RenderCtx::new(&mut buffer, area);
+        widget
+            .render(&mut ctx, area, WidgetStyle::new(Style::label()), VisualState::Normal)
+            .unwrap();
+
+        let mut ink_in_the_new_strip = 0;
+        for y in tall.y..native.y {
+            for x in 0..area.w as i32 {
+                if buffer.pixel_at(x, y) == Some(Rgb565::WHITE) {
+                    ink_in_the_new_strip += 1;
+                }
+            }
+        }
+        assert!(
+            ink_in_the_new_strip > 0,
+            "the 2x labels reach into the strip the 1x bar leaves to the card: {ink_in_the_new_strip} px"
+        );
+    }
+
+    #[test]
     fn symbol_bases_map_to_the_icon_families() {
         assert_eq!(Sky::from_base("clearsky"), Sky::Clear);
         assert_eq!(Sky::from_base("fair"), Sky::Fair);
@@ -1422,5 +1816,70 @@ mod tests {
         let (large, large_y) = render(2.0);
         assert!(large > small, "the magnified value has more ink: {small} -> {large}");
         assert!(large_y > small_y, "and reaches lower: {small_y} -> {large_y}");
+    }
+
+    #[test]
+    fn a_fields_orientation_moves_its_value_around_the_icon() {
+        use crate::render::RenderCtx;
+        use crate::style::{Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+
+        let colour = Rgb565::new(31, 0, 0);
+        // Renders the same item at (40, 40) size 14 with each orientation and returns the bounding
+        // box of its ink: the icon square spans 40..54 on both axes, so each orientation pushes the
+        // box past the icon's edge on exactly the side it names.
+        let render = |orientation: WeatherFieldOrientation| {
+            let mut widget = YrWeatherWidget::new();
+            widget.forecast = WeatherForecast {
+                today: sample_day(true, 21.5),
+                tomorrow: sample_day(true, 19.0),
+                fetched: true,
+            };
+            widget.set_fields(&[
+                WeatherField::new(WeatherFieldKind::Humidity, 40, 40, 14, colour)
+                    .with_orientation(orientation),
+            ]);
+            let area = Rect::new(0, 0, 120, 120);
+            let mut buffer = TestBuffer::new(area.w, area.h);
+            let mut ctx = RenderCtx::new(&mut buffer, area);
+            widget
+                .render(&mut ctx, area, WidgetStyle::new(Style::label()), VisualState::Normal)
+                .unwrap();
+            let mut bounds = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for y in 0..area.h as i32 {
+                for x in 0..area.w as i32 {
+                    if buffer.pixel_at(x, y) == Some(colour) {
+                        bounds.0 = bounds.0.min(x);
+                        bounds.1 = bounds.1.min(y);
+                        bounds.2 = bounds.2.max(x);
+                        bounds.3 = bounds.3.max(y);
+                    }
+                }
+            }
+            bounds
+        };
+        let (min_x, min_y, max_x, max_y) = render(WeatherFieldOrientation::Bottom);
+        assert!(
+            min_y >= 40 && max_y > 54,
+            "the default value hangs below the icon: {min_x},{min_y}..{max_x},{max_y}"
+        );
+        let (_, top_y, _, _) = render(WeatherFieldOrientation::Top);
+        assert!(top_y < 40, "top reads above the icon: {top_y}");
+        let (left_x, _, _, _) = render(WeatherFieldOrientation::Left);
+        assert!(left_x < 40, "left reads to the icon's left: {left_x}");
+        let (_, _, right_x, _) = render(WeatherFieldOrientation::Right);
+        assert!(right_x > 54, "right reads past the icon's right edge: {right_x}");
+    }
+
+    #[test]
+    fn the_prelude_reaches_the_orientation_generated_firmware_names() {
+        // Generated firmware says `use embedded_gui::prelude::*;` and then builds the widget with
+        // unqualified names, so the enum must be reachable through the prelude and not just the
+        // crate root -- otherwise a design with an oriented field generates code that does not
+        // compile on the board.
+        use crate::prelude::*;
+        let field = WeatherField::new(WeatherFieldKind::Wind, 0, 0, 14, Rgb565::new(0, 0, 0))
+            .with_orientation(WeatherFieldOrientation::Right);
+        assert_eq!(field.orientation, WeatherFieldOrientation::Right);
     }
 }

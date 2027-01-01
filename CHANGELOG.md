@@ -11,6 +11,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 _Nothing yet._
 
+## [0.19.51] - 2027-01-01
+
+### Added
+
+- **The Weather widget's day buttons can be scaled.** A **Button size** box under **Day buttons** sets
+  the magnification the two labels are drawn at — 1.5 draws them half again as large. The bar grows with
+  the scaled labels on the board and on the canvas, the touch targets move with the drawn bar, and the
+  scale travels as `button_scale` in the design's KDL and as `day_button_scale` in the generated `ui.rs`.
+  Designs that kept the labels at their native size re-serialize and re-generate exactly as before.
+
+## [0.19.50] - 2027-01-01
+
+### Added
+
+- **The Weather widget can carry a docked pair of day buttons — Current / Tomorrow.** Tick **Day buttons**
+  in its properties and a bar docks along the widget's bottom, each label centred in its half of the
+  width; on the board a tap (or click) on either half moves the face to that day's readings — the card
+  header and the placed readings follow, while the two summary rows of the default card always show their
+  own day. The bar's height follows the face it wears, so it resizes with the widget and with the font.
+  Two optional properties give the labels their own look: **Button font** (the widget's own font is the
+  default) and **Button colour** (the panel's text colour is the default). The designer's canvas draws the
+  same bar in the same rects the board hit-tests, the markup carries it as the optional `day_buttons`,
+  `button_font` and `button_color` attributes, the codegen emits the matching `YrWeatherWidget` field
+  assignments, and a design that names none of them keeps drawing exactly as before.
+
+## [0.19.49] - 2026-12-28
+
+### Added
+
+- **A placed Weather reading says which side of its icon its value reads on.** Each placed item now has a
+  **Value side** — **Bottom** (the default, value under the icon), **Top** (above it) or **Left** / **Right**
+  (beside it, vertically centred and reading toward the icon) — so a face of readings can pack tightly around
+  its icons instead of reserving a row beneath each. The designer's canvas and the board draw the value in the
+  same place, clipped the same way; the markup stores it as an optional sixth field
+  (`fields="temperature:24,40,14,#e6edf3,1.5,right"`) written only when it is not `bottom`, the codegen emits
+  `.with_orientation(...)` for the board's `YrWeatherWidget`, and designs without the extra field keep the
+  previous output exactly.
+
+### Changed
+
+- **A placed Weather reading's value now sticks to its unit.** The designer's canvas and the board both draw
+  the value without the space before the unit — `21C`, `10.8km/h S`, `0.4mm`, `60%`, `1013hPa` — so a face of
+  readings packs tighter around its icons; the wind keeps its space before the direction name. The board's
+  default card face (the one a design with no placed readings draws) closes the same gap.
+
 ## [0.19.48] - 2026-12-28
 
 ### Added

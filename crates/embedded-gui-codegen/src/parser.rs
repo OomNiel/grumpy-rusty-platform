@@ -60,7 +60,8 @@ fn get_bool_prop(node: &KdlNode, name: &str) -> Option<bool> {
     node.get(name).and_then(|v| v.as_bool())
 }
 
-/// The weather widget's placed readings, as `field:x,y,size,#rrggbb` items joined by semicolons.
+/// The weather widget's placed readings, as `field:x,y,size,#rrggbb` items joined by semicolons,
+/// each optionally followed by `,scale` and `,orientation` (`bottom`, `top`, `left`, `right`).
 ///
 /// Malformed items are skipped rather than refusing the whole design: a hand-edited markup should not
 /// lose its other items because one item's colour was mistyped. Bounds are clamped to what the
@@ -95,6 +96,18 @@ fn parse_weather_fields(text: &str) -> Vec<WeatherFieldDef> {
             .and_then(|part| part.parse::<f32>().ok())
             .unwrap_or(1.0)
             .clamp(0.5, 4.0);
+        // The side of the icon the value reads on, absent or unrecognised reading as the default
+        // bottom: a design written before the choice existed parses to exactly what it always meant.
+        let orientation = match parts
+            .get(5)
+            .map(|part| part.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("top") => WeatherFieldOrientation::Top,
+            Some("left") => WeatherFieldOrientation::Left,
+            Some("right") => WeatherFieldOrientation::Right,
+            _ => WeatherFieldOrientation::Bottom,
+        };
         fields.push(WeatherFieldDef {
             field: field.to_string(),
             x: x.clamp(-32000, 32000),
@@ -102,6 +115,7 @@ fn parse_weather_fields(text: &str) -> Vec<WeatherFieldDef> {
             size: size.clamp(6, 64),
             color: parts[3].to_string(),
             text_scale,
+            orientation,
         });
     }
     fields
@@ -696,7 +710,27 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
             let fields = get_string_prop(node, "fields")
                 .map(parse_weather_fields)
                 .unwrap_or_default();
-            WidgetDef::YrWeather { id, lat, lon, alt, fields, style }
+            // The day buttons are placed by the design: the tick box docks the Current/Tomorrow
+            // bar along the widget's bottom, and the optional properties give the labels their own
+            // face, ink and size. A widget that names none keeps the crate's defaults.
+            let day_buttons = get_bool_prop(node, "day_buttons").unwrap_or(false);
+            let button_font = get_string_prop(node, "button_font").map(str::to_string);
+            let button_color = get_string_prop(node, "button_color").map(str::to_string);
+            // The labels' magnification, clamped to what the widget can hold -- the same 0.5..4.0
+            // a placed reading's text_scale keeps to.
+            let button_scale = get_f64_prop(node, "button_scale").unwrap_or(1.0).clamp(0.5, 4.0) as f32;
+            WidgetDef::YrWeather {
+                id,
+                lat,
+                lon,
+                alt,
+                fields,
+                day_buttons,
+                button_font,
+                button_color,
+                button_scale,
+                style,
+            }
         }
         "slider" => {
             let min = get_f64_prop(node, "min").unwrap_or(0.0) as f32;

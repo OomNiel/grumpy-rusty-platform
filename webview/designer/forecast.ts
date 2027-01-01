@@ -13,7 +13,12 @@
 
 import type { YrForecastReport } from '../../src/designer/yrForecast';
 import type { WeatherFieldId, WeatherFieldPlacement } from '../../src/designer/weatherFields';
-import { weatherFieldFontSize, weatherFieldTextScale, weatherFieldValue } from '../../src/designer/weatherFields';
+import {
+    weatherFieldFontSize,
+    weatherFieldOrientation,
+    weatherFieldTextScale,
+    weatherFieldValue,
+} from '../../src/designer/weatherFields';
 import { drawCrateText, fromHex } from './preview';
 import { glyphMetrics } from './glyphs';
 
@@ -30,9 +35,10 @@ export function getForecast(): YrForecastReport | undefined {
 }
 
 /**
- * Paints one placed item at its spot inside the widget: the icon in its square, the value in a
- * line under it, both in the item's own colour. The caller has already clipped to the widget, so
- * an item dragged near an edge is cut the way the board would cut it.
+ * Paints one placed item at its spot inside the widget: the icon in its square, the value hanging
+ * off the side the item's orientation names -- below by default -- both in the item's own colour.
+ * The caller has already clipped to the widget, so an item dragged near an edge is cut the way the
+ * board would cut it.
  */
 export function paintWeatherField(
     context: CanvasRenderingContext2D,
@@ -57,21 +63,60 @@ export function paintWeatherField(
     paintFieldIcon(context, item.field, forecast?.now.symbolBase ?? '--', left, top, item.size);
     const value = weatherFieldValue(item.field, forecast);
     const colour = fromHex(item.color);
-    const valueTop = top + item.size + 2;
     const scale = weatherFieldTextScale(item);
+    const orientation = weatherFieldOrientation(item);
+    // The gap the board's renderer keeps between icon square and value, on every side.
+    const gap = 2;
+    const advance = glyphMetrics(font).advance * scale;
+    const lineHeight = glyphMetrics(font).lineHeight * scale;
+    // Where the value's box starts and how much room it has, per orientation: below or above the
+    // icon on the axis the icon sits on, and centred on the icon for the two sides. The caller
+    // clips to the widget, so a value that runs past an edge is cut where the board cuts it.
+    let textX = left;
+    let textY = top + item.size + gap;
+    let available = widget.x + widget.width - left;
+    if (orientation === 'top') {
+        textY = top - gap - lineHeight;
+    } else if (orientation === 'left') {
+        available = Math.max(0, left - gap - widget.x);
+        textY = top + item.size / 2 - lineHeight / 2;
+    } else if (orientation === 'right') {
+        textX = left + item.size + gap;
+        available = Math.max(0, widget.x + widget.width - textX);
+        textY = top + item.size / 2 - lineHeight / 2;
+    }
     if (colour !== undefined) {
         const maxChars = Math.max(
-            1,
-            Math.floor((widget.x + widget.width - left) / (glyphMetrics(font).advance * scale)),
+            orientation === 'bottom' || orientation === 'top' ? 1 : 0,
+            Math.floor(available / advance),
         );
-        drawCrateText(context, left, valueTop, value.slice(0, maxChars), font, colour, {
+        const shown = value.slice(0, maxChars);
+        // Left reads toward its icon: the text ends at the gap instead of starting at the icon's edge.
+        const drawX = orientation === 'left' ? left - gap - shown.length * advance : textX;
+        drawCrateText(context, drawX, textY, shown, font, colour, {
             scale,
             opacity: 255,
         });
     } else {
         context.font = `${weatherFieldFontSize(item.size)}px sans-serif`;
-        context.textBaseline = 'top';
-        context.fillText(value, left, valueTop, Math.max(1, widget.x + widget.width - left));
+        if (orientation === 'left' || orientation === 'right') {
+            context.textAlign = orientation === 'left' ? 'right' : 'left';
+            context.textBaseline = 'middle';
+            context.fillText(
+                value,
+                orientation === 'left' ? left - gap : textX,
+                top + item.size / 2,
+                Math.max(1, available),
+            );
+        } else if (orientation === 'top') {
+            context.textAlign = 'left';
+            context.textBaseline = 'bottom';
+            context.fillText(value, left, top - gap, Math.max(1, available));
+        } else {
+            context.textAlign = 'left';
+            context.textBaseline = 'top';
+            context.fillText(value, left, textY, Math.max(1, widget.x + widget.width - left));
+        }
     }
     context.restore();
 }

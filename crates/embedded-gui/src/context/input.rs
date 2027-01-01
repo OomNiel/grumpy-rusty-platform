@@ -1395,6 +1395,11 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
             // The key under the finger when it lifts is the one that acts.
             #[cfg(feature = "rich-widgets")]
             self.keypad_release(pressed.id)?;
+            // A tap on one of a weather widget's day buttons shows that day's readings (see
+            // `weather_day_release`); like the roller's bars, only a touch that ended where it
+            // began counts.
+            #[cfg(feature = "rich-widgets")]
+            self.weather_day_release(&pressed)?;
             released_id = Some(pressed.id);
         }
         self.pressed = None;
@@ -1427,6 +1432,58 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
         Ok(())
     }
 
+    /// A tap on one of a weather widget's day buttons shows that day's readings.
+    ///
+    /// The widget draws its Current/Tomorrow pair when the design placed the buttons; a finger that
+    /// lifts on one of them moves the face to that day, so every value it draws afterwards reads
+    /// from that day. Like the keypad's keys, a tap is a touch that ended where it began: a drag
+    /// across the bar (a flick past the 6-pixel gesture threshold) changes nothing.
+    #[cfg(feature = "rich-widgets")]
+    fn weather_day_release(
+        &mut self,
+        pressed: &crate::context::types::PressTracker,
+    ) -> Result<(), GuiError> {
+        use crate::widgets::{WeatherDay, WidgetKind};
+
+        let moved_from_start = (pressed.last_x - pressed.start_x).unsigned_abs()
+            + (pressed.last_y - pressed.start_y).unsigned_abs();
+        if moved_from_start >= 6 {
+            return Ok(());
+        }
+        let id = pressed.id;
+        // The node decides whether it is a weather widget with the bar placed, and which half of
+        // it the finger is on; the day it moves to is read out before the node is borrowed again.
+        let day = {
+            let Some(node) = self.node(id) else {
+                return Ok(());
+            };
+            let WidgetKind::YrWeather(widget) = node.kind else {
+                return Ok(());
+            };
+            if !widget.day_buttons {
+                return Ok(());
+            }
+            let style = node.style.resolve(VisualState::Normal);
+            let inner = Block::styled(style).inner(node.rect);
+            let font = widget.button_font.unwrap_or(style.font);
+            match widget.day_button_at(inner, font, pressed.last_x, pressed.last_y) {
+                Some(day) => day,
+                None => return Ok(()),
+            }
+        };
+        let rect = self.absolute_rect(id);
+        let Some(node) = self.node_mut(id) else {
+            return Ok(());
+        };
+        let node_rect = node.rect;
+        if let WidgetKind::YrWeather(widget) = &mut node.kind {
+            widget.show_day(day);
+        }
+        self.start_state_transition(id, VisualState::Normal, VisualState::Normal);
+        self.dirty.add(rect.unwrap_or(node_rect))?;
+        Ok(())
+    }
+
     pub(crate) fn handle_pointer_moved(&mut self, x: i32, y: i32) -> Result<(), GuiError> {
         let Some(mut pressed) = self.pressed else {
             return Ok(());
@@ -1439,6 +1496,8 @@ impl<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>
         // A finger that slides across a keypad takes the key it is over with it.
         #[cfg(feature = "rich-widgets")]
         self.keypad_track(pressed.id, x, y)?;
+        // A weather widget's day buttons change the day only when they are tapped, not when a
+        // finger drags across them (see `weather_day_release`).
         #[allow(unused_variables)]
         let dy = y - pressed.last_y;
         pressed.last_x = x;
@@ -3251,6 +3310,150 @@ mod slider_touch_tests {
             value_of(&ctx, id),
             before,
             "a press on the panel is not a press on the slider"
+        );
+    }
+}
+
+/// A finger on a weather widget's day buttons, through the same events the generated `pointer()`
+/// sends.
+///
+/// The widget draws a Current/Tomorrow bar along its bottom when the design places one; these drive
+/// the same events a touch on the panel sends, and hold the hit to the promise the renderer makes --
+/// the bar a finger presses is the bar it saw, and a drag across the bar changes nothing.
+#[cfg(all(test, feature = "rich-widgets"))]
+mod weather_day_button_tests {
+    use crate::font::FontId;
+    use crate::geometry::Rect;
+    use crate::input::{InputEvent, PointerButton, PointerState};
+    use crate::style::Style;
+    use crate::widget::WidgetId;
+    use crate::widgets::{WeatherDay, WeatherForecast, YrWeatherWidget, WidgetKind};
+    use crate::GuiContext;
+
+    type Ctx = GuiContext<'static, 32, 64, 16>;
+
+    /// A weather widget in the panel's style, the bar placed, and a forecast with a distinguishable
+    /// reading per day.
+    fn weather() -> (Ctx, WidgetId) {
+        let mut ctx: Ctx = GuiContext::new(Rect::new(0, 0, 320, 240));
+        let mut widget = YrWeatherWidget::new();
+        widget.forecast = WeatherForecast {
+            today: crate::widgets::DayForecast {
+                valid: true,
+                air_temperature_c: 21.5,
+                ..crate::widgets::DayForecast::empty()
+            },
+            tomorrow: crate::widgets::DayForecast {
+                valid: true,
+                air_temperature_c: 12.0,
+                ..crate::widgets::DayForecast::empty()
+            },
+            fetched: true,
+        };
+        widget.day_buttons = true;
+        let id = ctx.add_yr_weather_styled(Rect::new(0, 0, 100, 60), widget, Style::panel()).unwrap();
+        (ctx, id)
+    }
+
+    fn shown(ctx: &Ctx, id: WidgetId) -> WeatherDay {
+        match ctx
+            .widgets()
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.kind)
+        {
+            Some(WidgetKind::YrWeather(widget)) => widget.shown_day(),
+            _ => panic!("the widget is gone"),
+        }
+    }
+
+    fn point(ctx: &mut Ctx, x: i32, y: i32, state: PointerState) {
+        ctx.handle_input(InputEvent::Pointer {
+            x,
+            y,
+            state,
+            button: PointerButton::Primary,
+        })
+        .unwrap();
+    }
+
+    /// The bar for `Style::panel()` at `Rect::new(0, 0, 100, 60)`: the style's one-pixel border and
+    /// two-pixel padding inset the inner rect to x 3..97, y 3..57, and the widget's own Tiny3x5
+    /// font gives the bar a line height of 6, so it is 6 + 2 * 2 = 10 tall and sits at y 47..57 --
+    /// its halves centred on x 25 and x 75.
+    fn tap(ctx: &mut Ctx, x: i32) {
+        point(ctx, x, 52, PointerState::Pressed);
+        point(ctx, x, 52, PointerState::Released);
+    }
+
+    #[test]
+    fn a_tap_on_each_half_of_the_bar_shows_that_day() {
+        let (mut ctx, id) = weather();
+        assert_eq!(shown(&ctx, id), WeatherDay::Today, "today comes first");
+        tap(&mut ctx, 75);
+        assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "the right half shows tomorrow");
+        tap(&mut ctx, 25);
+        assert_eq!(shown(&ctx, id), WeatherDay::Today, "and the left half shows today again");
+    }
+
+    #[test]
+    fn a_touch_above_the_bar_leaves_the_day_alone() {
+        let (mut ctx, id) = weather();
+        point(&mut ctx, 75, 20, PointerState::Pressed);
+        point(&mut ctx, 75, 20, PointerState::Released);
+        assert_eq!(shown(&ctx, id), WeatherDay::Today, "only the bar is a button");
+    }
+
+    #[test]
+    fn a_drag_across_the_bar_changes_nothing() {
+        let (mut ctx, id) = weather();
+        point(&mut ctx, 25, 52, PointerState::Pressed);
+        point(&mut ctx, 75, 52, PointerState::Moved);
+        point(&mut ctx, 75, 52, PointerState::Released);
+        assert_eq!(shown(&ctx, id), WeatherDay::Today, "a flick past the bar is not a tap");
+    }
+
+    #[test]
+    fn a_widget_without_the_bar_placed_has_no_buttons() {
+        let mut ctx: Ctx = GuiContext::new(Rect::new(0, 0, 320, 240));
+        let id = ctx
+            .add_yr_weather(Rect::new(0, 0, 100, 60), Style::panel())
+            .unwrap();
+        point(&mut ctx, 75, 52, PointerState::Pressed);
+        point(&mut ctx, 75, 52, PointerState::Released);
+        assert_eq!(shown(&ctx, id), WeatherDay::Today, "nothing to tap without the bar");
+    }
+
+    #[test]
+    fn the_hit_matches_the_rect_the_button_is_drawn_in() {
+        let mut ctx: Ctx = GuiContext::new(Rect::new(0, 0, 320, 240));
+        let mut widget = YrWeatherWidget::new();
+        widget.day_buttons = true;
+        let id = ctx.add_yr_weather_styled(Rect::new(0, 0, 100, 60), widget, Style::panel()).unwrap();
+        let held = match ctx
+            .widgets()
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.kind)
+        {
+            Some(WidgetKind::YrWeather(widget)) => widget,
+            _ => panic!("the widget is gone"),
+        };
+        // Whatever padding and border the style resolves to, the widget's own hit answers from the
+        // very rects the renderer draws the buttons in.
+        let style = ctx
+            .widgets()
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.style.resolve(crate::style::VisualState::Normal))
+            .expect("the node is there");
+        let inner = crate::Block::styled(style).inner(Rect::new(0, 0, 100, 60));
+        let font = FontId::Tiny3x5;
+        // The bar's last row is the inner rect's bottom edge: a point one pixel inside its left
+        // edge lies in the bar's left half, whatever padding and border the style resolves to.
+        assert!(
+            held.day_button_at(inner, font, inner.x + 1, inner.y + inner.h as i32 - 1).is_some(),
+            "the bar reaches the bottom of the widget's cell"
         );
     }
 }

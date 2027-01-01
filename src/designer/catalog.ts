@@ -1088,6 +1088,15 @@ export const KDL_WIDGETS: readonly KdlWidgetSpec[] = [
             // The face of the card's text. Optional so a weather widget placed before this field
             // existed keeps validating and the crate's own default stands until one is chosen.
             { name: 'font', kind: 'font', label: 'Font', defaultValue: '', optional: true },
+            // The Current/Tomorrow bar docked along the widget's bottom: a touch selects which day's
+            // readings the face shows. The bar itself is optional; its face, ink and size are written
+            // only once the panel gives them a value, so the widget's own defaults stand meanwhile.
+            { name: 'day_buttons', kind: 'bool', label: 'Day buttons', group: 'Day buttons', defaultValue: false, optional: true },
+            { name: 'button_font', kind: 'font', label: 'Button font', group: 'Day buttons', defaultValue: '', optional: true },
+            { name: 'button_color', kind: 'color', label: 'Button colour', group: 'Day buttons', defaultValue: '#ffffff', optional: true },
+            // A float property, so the panel steps it by 0.1; the crate clamps it to the same
+            // 0.5..4.0 a placed reading's text scale keeps to, and the bar grows with it.
+            { name: 'button_scale', kind: 'float', label: 'Button size', group: 'Day buttons', defaultValue: 1, min: 0.5, max: 4, optional: true },
             ...APPEARANCE_BLOCK,
         ],
         fontSupport: 'style',
@@ -1972,6 +1981,13 @@ const TAG_PROPERTY_HELP: Record<string, string> = {
     'yr_weather.lat': 'North-south position of the point the forecast is asked for; south is negative',
     'yr_weather.lon': 'East-west position of the point the forecast is asked for; east is positive',
     'yr_weather.alt': 'Height above sea level in metres at the point the forecast is asked for',
+    'yr_weather.day_buttons':
+        'Dock a "Current / Tomorrow" bar along the widget\'s bottom; a tap on either half shows that ' +
+        'day\'s readings on the face',
+    'yr_weather.button_font': 'The face the two button labels wear; the widget\'s own font is the default',
+    'yr_weather.button_color': 'The ink the two button labels are drawn in',
+    'yr_weather.button_scale':
+        'How much larger the two button labels are drawn — 1.5 is half again as large; the bar grows to fit them',
 };
 
 /** One line of help per widget, shown as a tooltip in the Toolbox. */

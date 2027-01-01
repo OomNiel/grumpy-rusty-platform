@@ -35,6 +35,7 @@ const {
     removeFont,
     resizeWeatherField,
     setWeatherFieldColor,
+    setWeatherFieldOrientation,
     setWeatherFieldTextScale,
     setChildren,
     setFontField,
@@ -704,6 +705,26 @@ test('a placed field moves, resizes and recolours, and one is clamped to the siz
     equal(widgetById(next.document, 'yr_weather').fields[0].text_scale, 4, 'an oversized text scale is clamped');
     next = setWeatherFieldTextScale(next, 'yr_weather', 'wind', 0.01);
     equal(widgetById(next.document, 'yr_weather').fields[0].text_scale, 0.5, 'and an undersized one too');
+});
+
+test("a placed field's value side is settable and defaults to bottom", () => {
+    const fresh = addWeatherField(withWeather(), 'yr_weather', 'pressure', 10, 10);
+    equal(
+        widgetById(fresh.document, 'yr_weather').fields[0].orientation,
+        'bottom',
+        'a fresh item reads its value under its icon',
+    );
+    let next = setWeatherFieldOrientation(fresh, 'yr_weather', 'pressure', 'right');
+    equal(
+        widgetById(next.document, 'yr_weather').fields[0].orientation,
+        'right',
+        'the item now reads its value to the right',
+    );
+    equal(validateDocument(next.document).length, 0, 'an oriented item is still a valid design');
+    next = setWeatherFieldOrientation(next, 'yr_weather', 'pressure', 'top');
+    equal(widgetById(next.document, 'yr_weather').fields[0].orientation, 'top', 'and can be turned to any side');
+    next = setWeatherFieldOrientation(next, 'yr_weather', 'pressure', 'left');
+    equal(widgetById(next.document, 'yr_weather').fields[0].orientation, 'left', 'including left, toward the icon');
 });
 
 test('a removed field leaves the others, and undo brings it back', () => {

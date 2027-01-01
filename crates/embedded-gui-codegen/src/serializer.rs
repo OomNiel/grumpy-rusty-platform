@@ -464,6 +464,10 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                 lon,
                 alt,
                 fields,
+                day_buttons,
+                button_font,
+                button_color,
+                button_scale,
                 style,
             } => {
                 let id_attr = id
@@ -474,20 +478,53 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                     .as_ref()
                     .map(|s| format!(" style=\"{}\"", s))
                     .unwrap_or_default();
+                // The button bar rides only when it is placed, and its face, ink and size only
+                // when the design gave them their own -- a widget that kept every default
+                // re-serializes exactly as it always did.
+                let buttons_attr = if *day_buttons {
+                    let font_attr = button_font
+                        .as_ref()
+                        .map(|f| format!(" button_font=\"{}\"", f))
+                        .unwrap_or_default();
+                    let colour_attr = button_color
+                        .as_ref()
+                        .map(|c| format!(" button_color=\"{}\"", c))
+                        .unwrap_or_default();
+                    let scale_attr = if (*button_scale - 1.0).abs() > 0.0001 {
+                        format!(" button_scale={}", button_scale)
+                    } else {
+                        String::new()
+                    };
+                    format!(" day_buttons=true{font_attr}{colour_attr}{scale_attr}")
+                } else {
+                    String::new()
+                };
                 let fields_attr = if fields.is_empty() {
                     String::new()
                 } else {
                     let items = fields
                         .iter()
                         .map(|f| {
+                            // Scale and orientation ride as trailing parts, emitted only when not
+                            // their defaults, so a design with every value at native size under its
+                            // icon re-serializes exactly as it always did. An orientation without a
+                            // custom scale keeps a `1` placeholder so the parts line up.
                             let scale = if (f.text_scale - 1.0).abs() > 0.0001 {
                                 format!(",{}", f.text_scale)
+                            } else if f.orientation != WeatherFieldOrientation::Bottom {
+                                ",1".to_string()
                             } else {
                                 String::new()
                             };
+                            let orientation = match f.orientation {
+                                WeatherFieldOrientation::Bottom => String::new(),
+                                WeatherFieldOrientation::Top => ",top".to_string(),
+                                WeatherFieldOrientation::Left => ",left".to_string(),
+                                WeatherFieldOrientation::Right => ",right".to_string(),
+                            };
                             format!(
-                                "{}:{},{},{},{}{}",
-                                f.field, f.x, f.y, f.size, f.color, scale
+                                "{}:{},{},{},{}{}{}",
+                                f.field, f.x, f.y, f.size, f.color, scale, orientation
                             )
                         })
                         .collect::<Vec<_>>()
@@ -496,8 +533,16 @@ pub fn serialize_kdl_screen(screen: &ScreenDef) -> String {
                 };
                 let _ = writeln!(
                     &mut out,
-                    "        yr_weather{} lat={} lon={} alt={}{}{} col={} row={}",
-                    id_attr, lat, lon, alt, fields_attr, style_attr, p.col, p.row
+                    "        yr_weather{} lat={} lon={} alt={}{}{}{} col={} row={}",
+                    id_attr,
+                    lat,
+                    lon,
+                    alt,
+                    fields_attr,
+                    buttons_attr,
+                    style_attr,
+                    p.col,
+                    p.row
                 );
             }
             WidgetDef::Slider {

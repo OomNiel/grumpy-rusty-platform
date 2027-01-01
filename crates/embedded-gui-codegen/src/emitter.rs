@@ -484,7 +484,7 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                     date_box_radius, opacity, st
                 );
             }
-            WidgetDef::YrWeather { style, fields, .. } => {
+            WidgetDef::YrWeather { style, fields, day_buttons, button_font, button_color, button_scale, .. } => {
                 // The widget holds a forecast the board fetches, not a running fetch: the application
                 // (or the generated `weather` module) sets the forecast as it lands, the way it sets a
                 // clock's time. The design's placed readings travel into the widget so the board paints
@@ -492,7 +492,7 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                 // the plain card face. The location lives in the design and the `weather` module reads
                 // it, so the builder needs no coordinates here.
                 let st = style_expr(style.as_deref(), "Style::panel()");
-                if fields.is_empty() {
+                if fields.is_empty() && !day_buttons {
                     let _ = writeln!(
                         &mut out,
                         "        let {} = gui.add_yr_weather_styled(cells[{}], YrWeatherWidget::new(), {})?;",
@@ -504,27 +504,93 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                         "        let mut {}_weather = YrWeatherWidget::new();",
                         var_name
                     );
-                    let _ = writeln!(&mut out, "        {}_weather.set_fields(&[", var_name);
-                    for field in fields {
-                        if let Some(variant) = weather_field_variant(&field.field) {
-                            let scale = if (field.text_scale - 1.0).abs() > 0.0001 {
-                                format!(".with_text_scale({})", float_literal(field.text_scale))
-                            } else {
-                                String::new()
-                            };
+                    if !fields.is_empty() {
+                        let _ = writeln!(&mut out, "        {}_weather.set_fields(&[", var_name);
+                        for field in fields {
+                            if let Some(variant) = weather_field_variant(&field.field) {
+                                let scale = if (field.text_scale - 1.0).abs() > 0.0001 {
+                                    format!(".with_text_scale({})", float_literal(field.text_scale))
+                                } else {
+                                    String::new()
+                                };
+                                // The orientation rides only when it is not the default, so code
+                                // generated for a design that kept every value under its icon is
+                                // unchanged.
+                                let orientation = match field.orientation {
+                                    WeatherFieldOrientation::Bottom => String::new(),
+                                    WeatherFieldOrientation::Top => {
+                                        ".with_orientation(WeatherFieldOrientation::Top)".to_string()
+                                    }
+                                    WeatherFieldOrientation::Left => {
+                                        ".with_orientation(WeatherFieldOrientation::Left)".to_string()
+                                    }
+                                    WeatherFieldOrientation::Right => {
+                                        ".with_orientation(WeatherFieldOrientation::Right)".to_string()
+                                    }
+                                };
+                                let _ = writeln!(
+                                    &mut out,
+                                    "            WeatherField::new(WeatherFieldKind::{}, {}, {}, {}, {}){}{},",
+                                    variant,
+                                    field.x,
+                                    field.y,
+                                    field.size,
+                                    rgb565_expr(&field.color),
+                                    scale,
+                                    orientation
+                                );
+                            }
+                        }
+                        let _ = writeln!(&mut out, "        ]);");
+                    }
+                    // The day buttons ride as plain field assignments: the bar is docked to the
+                    // widget's bottom, its height follows the font it wears, and a touch on either
+                    // half shows that day's readings. The font resolves the same way the clock's
+                    // date face does -- a name the screen declares is a generated bitmap, the
+                    // crate's own faces are named directly -- and both stay unset when the design
+                    // names none, so the widget keeps its own font and the panel's text colour.
+                    if *day_buttons {
+                        let _ =
+                            writeln!(&mut out, "        {}_weather.day_buttons = true;", var_name);
+                        let face = match button_font.as_deref() {
+                            Some(name) if screen.fonts.iter().any(|font| font.name == name) => {
+                                Some(format!("Some(FontId::Bitmap(&{}))", font_const_name(name)))
+                            }
+                            Some(name) if name.starts_with("Vector(") => {
+                                Some(format!("Some(FontId::{})", name))
+                            }
+                            Some(
+                                name @ ("Tiny3x5" | "Medium4x7" | "Scaled6x10" | "Medium5x7"
+                                | "Mono6x10" | "Mono8x16"),
+                            ) => Some(format!("Some(FontId::{})", name)),
+                            _ => None,
+                        };
+                        if let Some(face) = face {
                             let _ = writeln!(
                                 &mut out,
-                                "            WeatherField::new(WeatherFieldKind::{}, {}, {}, {}, {}){},",
-                                variant,
-                                field.x,
-                                field.y,
-                                field.size,
-                                rgb565_expr(&field.color),
-                                scale
+                                "        {}_weather.button_font = {};",
+                                var_name, face
+                            );
+                        }
+                        if let Some(color) = button_color {
+                            let _ = writeln!(
+                                &mut out,
+                                "        {}_weather.button_color = Some({});",
+                                var_name,
+                                rgb565_expr(color)
+                            );
+                        }
+                        // The magnification rides only when it is not the native size, so code
+                        // generated for a design that kept the labels at 1x is unchanged.
+                        if (*button_scale - 1.0).abs() > 0.0001 {
+                            let _ = writeln!(
+                                &mut out,
+                                "        {}_weather.day_button_scale = {};",
+                                var_name,
+                                float_literal(*button_scale)
                             );
                         }
                     }
-                    let _ = writeln!(&mut out, "        ]);");
                     let _ = writeln!(
                         &mut out,
                         "        let {} = gui.add_yr_weather_styled(cells[{}], {}_weather, {})?;",

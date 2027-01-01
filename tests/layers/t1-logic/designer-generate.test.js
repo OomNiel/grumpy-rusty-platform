@@ -270,7 +270,7 @@ test('a widget the generated code cannot name is reported if it is asked to rais
 test('a design with a weather widget generates a fetch every twenty minutes for its point', () => {
     const { emitWeatherRs, weatherLocationOf } = compiled('generate/esp-weather');
     const { designHasWeather } = compiled('designer/generate');
-    const { initialState, addWidget, setProperty, addWeatherField, setWeatherFieldTextScale } = compiled('designer/state');
+    const { initialState, addWidget, setProperty, addWeatherField, setWeatherFieldTextScale, setWeatherFieldOrientation } = compiled('designer/state');
     const { emitKdl } = compiled('designer/kdl');
 
     const plain = starterDocument({ ...CYD, rotation: 3 });
@@ -287,6 +287,7 @@ test('a design with a weather widget generates a fetch every twenty minutes for 
     state = setProperty(state, 'yr_weather', 'alt', 200);
     state = addWeatherField(state, 'yr_weather', 'temperature', 24, 40);
     state = setWeatherFieldTextScale(state, 'yr_weather', 'temperature', 1.5);
+    state = setWeatherFieldOrientation(state, 'yr_weather', 'temperature', 'right');
     const document = state.document;
     ok(designHasWeather(document), 'a placed weather widget is seen by the generator');
 
@@ -297,8 +298,57 @@ test('a design with a weather widget generates a fetch every twenty minutes for 
     const kdl = emitKdl(document);
     contains(
         kdl,
-        'fields="temperature:24,40,14,#e6edf3,1.5"',
-        'the placed reading travels to the board with its position, size and colour',
+        'fields="temperature:24,40,14,#e6edf3,1.5,right"',
+        'the placed reading travels to the board with its position, size, colour and value side',
+    );
+
+    // The day-button bar rides as plain attributes: the tick box, the face the labels wear, the
+    // ink they are drawn in and the size they are magnified to, each only once the panel gives it
+    // a value. The placed readings travel alongside it.
+    const withButtons = setProperty(
+        setProperty(
+            setProperty(
+                setProperty(state, 'yr_weather', 'day_buttons', true),
+                'yr_weather',
+                'button_font',
+                'Medium5x7',
+            ),
+            'yr_weather',
+            'button_color',
+            '#00ffff',
+        ),
+        'yr_weather',
+        'button_scale',
+        1.5,
+    );
+    const buttonKdl = emitKdl(withButtons.document);
+    contains(buttonKdl, 'day_buttons=true', 'the bar is named in the markup');
+    contains(buttonKdl, 'button_font="Medium5x7"', 'with the face the labels wear');
+    contains(buttonKdl, 'button_color="#00ffff"', 'and the ink they are drawn in');
+    contains(buttonKdl, 'button_scale=1.5', 'at the size the panel scaled them to');
+    contains(
+        buttonKdl,
+        'fields="temperature:24,40,14,#e6edf3,1.5,right"',
+        'and the placed readings still travel with it',
+    );
+    // A widget that never touched the bar still names it as off, the way every other default the
+    // catalogue seeds is written -- the parser reads `false` and draws no bar, exactly as the canvas.
+    contains(kdl, 'day_buttons=false', 'an untouched widget says so plainly');
+    contains(kdl, 'button_scale=1', 'the labels start at their native size');
+    notContains(kdl, 'button_font=', 'with no face named, none is written');
+
+    // A second reading with a side but no custom text size keeps a `1` placeholder, so the parts
+    // of every item line up and the board can read them positionally.
+    const mixed = setWeatherFieldOrientation(
+        addWeatherField(state, 'yr_weather', 'humidity', 60, 10),
+        'yr_weather',
+        'humidity',
+        'top',
+    );
+    contains(
+        emitKdl(mixed.document),
+        'fields="temperature:24,40,14,#e6edf3,1.5,right;humidity:60,10,14,#e6edf3,1,top"',
+        'each reading carries its own size and side, the side keeping a placeholder at the default size',
     );
 
     const weather = emitWeatherRs(document);

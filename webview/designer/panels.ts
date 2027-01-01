@@ -72,6 +72,7 @@ import {
     setProperty,
     setScreenField,
     setWeatherFieldColor,
+    setWeatherFieldOrientation,
     setWeatherFieldTextScale,
     toggleEvent,
     viewsOf,
@@ -83,8 +84,11 @@ import {
     WEATHER_FIELD_MAX_TEXT_SCALE,
     WEATHER_FIELD_MIN_SIZE,
     WEATHER_FIELD_MIN_TEXT_SCALE,
+    WEATHER_FIELD_ORIENTATIONS,
+    weatherFieldOrientation,
     weatherFieldTextScale,
     type WeatherFieldId,
+    type WeatherFieldOrientation,
 } from '../../src/designer/weatherFields';
 
 /**
@@ -484,6 +488,22 @@ function weatherFieldsForm(
         textSize.step = '0.25';
         textSize.title = 'Text size multiplier relative to the widget font';
         grid.append(field('Text x', textSize));
+        const orientation = element('select', 'field-input');
+        for (const def of WEATHER_FIELD_ORIENTATIONS) {
+            const option = element('option', undefined, def.label);
+            option.value = def.id;
+            orientation.append(option);
+        }
+        orientation.value = weatherFieldOrientation(item);
+        orientation.title = 'The side of the icon the value text reads on';
+        orientation.addEventListener('change', () =>
+            callbacks.onEdit(setWeatherFieldOrientation(
+                state,
+                widget.id,
+                item.field,
+                orientation.value as WeatherFieldOrientation,
+            )));
+        grid.append(field('Value side', orientation));
         const colour = element('input', 'field-input');
         colour.type = 'color';
         colour.value = item.color;

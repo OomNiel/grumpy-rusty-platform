@@ -101,6 +101,20 @@ pub enum PathVerbDef {
     Close,
 }
 
+/// The side of an item's icon square its value text hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WeatherFieldOrientation {
+    /// The value below the icon: the side every design drew its values on before this choice existed.
+    #[default]
+    Bottom,
+    /// The value above the icon.
+    Top,
+    /// The value left of the icon, ending at its edge.
+    Left,
+    /// The value right of the icon.
+    Right,
+}
+
 /// One placed weather reading carried from the design's markup, relative to the widget's top-left.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherFieldDef {
@@ -112,6 +126,8 @@ pub struct WeatherFieldDef {
     pub color: String,
     /// Magnification of the value text relative to the widget's font (`1.0` when omitted).
     pub text_scale: f32,
+    /// The side of the icon square the value text hangs off (`Bottom` when the markup omits it).
+    pub orientation: WeatherFieldOrientation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,6 +270,15 @@ pub enum WidgetDef {
         alt: i16,
         /// The design's placed readings: position, icon size and colour, in drawing order.
         fields: Vec<WeatherFieldDef>,
+        /// Whether the Current/Tomorrow button bar is docked along the widget's bottom.
+        day_buttons: bool,
+        /// The face the two button labels wear; `None` keeps the widget's own font.
+        button_font: Option<String>,
+        /// The buttons' ink; `None` keeps the panel's text colour.
+        button_color: Option<String>,
+        /// How much larger the two button labels are drawn; `1.0` is the face's native size, and
+        /// the bar grows with the scaled labels.
+        button_scale: f32,
         style: Option<String>,
     },
     Slider {

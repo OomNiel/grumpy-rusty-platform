@@ -1518,8 +1518,11 @@ test('a triangle\'s six points are one group of optional properties', () => {
         'label_color', 'clock_color', 'battery_color', 'battery_pin', 'battery_scale',
     ];
     // The weather widget gained its Font field after the widget itself existed, so the field is
-    // optional: a design placed before it keeps validating and the crate's default face stands.
-    const WEATHER_NAMES = ['font'];
+    // optional: a design placed before it keeps validating and the crate's default face stands. The
+    // day-button bar followed the same story -- a widget placed before the bar existed names none of
+    // it, and the crate's own defaults (no bar, the widget's font, the panel's text colour, labels
+    // at native size) stand.
+    const WEATHER_NAMES = ['button_color', 'button_font', 'button_scale', 'day_buttons', 'font'];
     const optional = KDL_WIDGETS.flatMap((entry) => entry.props)
         .filter((property) => property.optional === true)
         .map((property) => property.name)
@@ -1539,7 +1542,7 @@ test('a triangle\'s six points are one group of optional properties', () => {
         ]
             .sort()
             .join(','),
-        'the points, the superseded box size, the navigate target, the clock date fields, the status bar features, a button\'s per-state label colours and the weather widget\'s font are the only optional properties',
+        'the points, the superseded box size, the navigate target, the clock date fields, the status bar features, a button\'s per-state label colours and the weather widget\'s font, day buttons and their size are the only optional properties',
     );
 });
 

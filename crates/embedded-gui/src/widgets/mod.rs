@@ -90,7 +90,10 @@ pub use wearable::{
     ActionBarSlot, ActionBarWidget, ContentIndicatorDirection, ContentIndicatorWidget,
     CrumbsIndicatorWidget, SelectionWidget,
 };
-pub use yr_weather::{DayForecast, Sky, WeatherField, WeatherFieldKind, WeatherForecast, YrWeatherWidget};
+pub use yr_weather::{
+    DayForecast, Sky, WeatherDay, WeatherField, WeatherFieldKind, WeatherFieldOrientation,
+    WeatherForecast, YrWeatherWidget,
+};
 
 pub const TEXTAREA_CAPACITY: usize = 128;
 
@@ -995,6 +998,9 @@ impl WidgetKind<'_> {
                 | Self::NumberPicker { .. }
                 | Self::TimePicker { .. }
                 | Self::Carousel { .. }
+                // The weather widget carries the Current/Tomorrow day buttons: a touch on either
+                // half of the bar shows that day's readings, so `pointer_hit` has to reach it.
+                | Self::YrWeather { .. }
         ) {
             return true;
         }

@@ -130,25 +130,36 @@ fn roundtrips_carousel_icon_mesh_and_fonts() {
 fn roundtrips_yr_weather_and_emits_its_builder() {
     let kdl = r#"screen id="Weather" width=320 height=240 {
     grid cols="1fr" rows="1fr" gap=0 padding=0 {
-        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 fields="condition:17,12,14,#e6edf3;wind:10,40,18,#ff0000,1.5" col=0 row=0
+        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 fields="condition:17,12,14,#e6edf3;wind:10,40,18,#ff0000,1.5;temperature:20,70,12,#00ff00,1,top;humidity:60,100,10,#0000ff,1,left" col=0 row=0
     }
 }"#;
     let screen = parse_kdl_screen(kdl).unwrap();
 
     // The location and the placed readings reach the AST exactly as written.
     match &screen.grid.children[0].1 {
-        WidgetDef::YrWeather { id, lat, lon, alt, fields, .. } => {
+        WidgetDef::YrWeather { id, lat, lon, alt, fields, day_buttons, button_scale, .. } => {
             assert_eq!(id.as_deref(), Some("forecast"));
             assert_eq!(*lat, -33.96f32);
             assert_eq!(*lon, 22.46f32);
             assert_eq!(*alt, 200);
-            assert_eq!(fields.len(), 2);
+            assert_eq!(fields.len(), 4);
             assert_eq!(fields[0].field, "condition");
             assert_eq!((fields[0].x, fields[0].y, fields[0].size), (17, 12, 14));
             assert_eq!(fields[0].color, "#e6edf3");
+            // An item written before the orientation existed reads as the default bottom.
+            assert_eq!(fields[0].orientation, WeatherFieldOrientation::Bottom);
             assert_eq!(fields[1].field, "wind");
             assert_eq!(fields[1].color, "#ff0000");
             assert_eq!(fields[1].text_scale, 1.5);
+            assert_eq!(fields[2].field, "temperature");
+            assert_eq!(fields[2].text_scale, 1.0);
+            assert_eq!(fields[2].orientation, WeatherFieldOrientation::Top);
+            assert_eq!(fields[3].field, "humidity");
+            assert_eq!(fields[3].orientation, WeatherFieldOrientation::Left);
+            // A design that names no buttons keeps the bar switched off.
+            assert!(!day_buttons);
+            // ...and no scale keeps the labels at the face's native size.
+            assert_eq!(*button_scale, 1.0);
         }
         other => panic!("yr_weather did not parse into a YrWeather widget: {other:?}"),
     }
@@ -158,7 +169,8 @@ fn roundtrips_yr_weather_and_emits_its_builder() {
     let reparsed = parse_kdl_screen(&serialize_kdl_screen(&screen)).unwrap();
     assert_eq!(screen, reparsed);
 
-    // The emitter builds the widget with each placed reading in its own colour.
+    // The emitter builds the widget with each placed reading in its own colour, and the value's side
+    // of the icon only when it is not the default.
     let generated = generate_rust_code(&screen);
     assert!(generated.contains("weather.set_fields(&["));
     assert!(generated.contains(
@@ -167,6 +179,10 @@ fn roundtrips_yr_weather_and_emits_its_builder() {
     assert!(generated.contains("WeatherFieldKind::Wind"));
     assert!(generated.contains("Rgb565::new(31, 0, 0)"));
     assert!(generated.contains(".with_text_scale(1.5)"));
+    assert!(generated.contains(".with_orientation(WeatherFieldOrientation::Top)"));
+    assert!(generated.contains(".with_orientation(WeatherFieldOrientation::Left)"));
+    // Exactly the two oriented items carry the call; the bottom ones stay as they were.
+    assert_eq!(generated.matches(".with_orientation(").count(), 2);
 
     // A design that placed no readings keeps the plain empty-widget builder.
     let bare = parse_kdl_screen(
@@ -179,6 +195,61 @@ fn roundtrips_yr_weather_and_emits_its_builder() {
     .unwrap();
     let bare_code = generate_rust_code(&bare);
     assert!(bare_code.contains("gui.add_yr_weather_styled(cells[0], YrWeatherWidget::new(),"));
+}
+
+#[test]
+fn roundtrips_yr_weather_day_buttons_and_emits_them() {
+    let kdl = r##"screen id="Weather" width=320 height=240 {
+    grid cols="1fr" rows="1fr" gap=0 padding=0 {
+        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 day_buttons=true button_font="Medium5x7" button_color="#00ffff" button_scale=1.5 col=0 row=0
+    }
+}"##;
+    let screen = parse_kdl_screen(kdl).unwrap();
+
+    // The placed buttons reach the AST exactly as written.
+    match &screen.grid.children[0].1 {
+        WidgetDef::YrWeather { day_buttons, button_font, button_color, button_scale, fields, .. } => {
+            assert!(*day_buttons);
+            assert_eq!(button_font.as_deref(), Some("Medium5x7"));
+            assert_eq!(button_color.as_deref(), Some("#00ffff"));
+            assert_eq!(*button_scale, 1.5);
+            assert!(fields.is_empty());
+        }
+        other => panic!("yr_weather did not parse into a YrWeather widget: {other:?}"),
+    }
+
+    // The markup survives a parse -> serialize -> parse round trip unchanged.
+    let serialized = serialize_kdl_screen(&screen);
+    let reparsed = parse_kdl_screen(&serialized).unwrap();
+    assert_eq!(screen, reparsed);
+    assert!(serialized.contains("day_buttons=true"));
+    assert!(serialized.contains("button_scale=1.5"));
+
+    // The emitter docks the bar and gives its labels the placed face, ink and size -- a widget with
+    // buttons never collapses to the plain builder, even with no readings placed.
+    let generated = generate_rust_code(&screen);
+    assert!(generated.contains("weather.day_buttons = true;"));
+    assert!(generated.contains("weather.button_font = Some(FontId::Medium5x7);"));
+    assert!(generated.contains("weather.button_color = Some(Rgb565::new(0, 63, 31));"));
+    assert!(generated.contains("weather.day_button_scale = 1.5;"));
+
+    // A design that switches the bar on but names no face, ink or size leaves them unset, so the
+    // widget keeps its own font, the panel's text colour and the labels at native size.
+    let plain = parse_kdl_screen(
+        r#"screen id="Weather" width=320 height=240 {
+    grid cols="1fr" rows="1fr" gap=0 padding=0 {
+        yr_weather id="forecast" lat=-33.96 lon=22.46 alt=200 day_buttons=true col=0 row=0
+    }
+}"#,
+    )
+    .unwrap();
+    let plain_code = generate_rust_code(&plain);
+    assert!(plain_code.contains("weather.day_buttons = true;"));
+    assert!(!plain_code.contains("button_font"));
+    assert!(!plain_code.contains("button_color"));
+    assert!(!plain_code.contains("day_button_scale"));
+    // ...and the plain markup re-serializes without a scale attribute.
+    assert!(!serialize_kdl_screen(&plain).contains("button_scale"));
 }
 
 #[test]

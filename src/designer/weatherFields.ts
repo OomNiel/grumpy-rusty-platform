@@ -2,7 +2,8 @@
  * The weather widget's forecast items: the nine readings a design can place on its face.
  *
  * The board fetches the forecast and keeps it as data; this is the design's half of showing any of
- * it -- which readings, where on the widget, how big, in what colour. One ordered list per widget,
+ * it -- which readings, where on the widget, how big, in what colour, and on which side of its icon
+ * the value reads. One ordered list per widget,
  * drawn in order, each item an icon over its value: the position is the item's own, moved by
  * dragging it on the canvas, so a design composes the face the way it composes every other widget.
  *
@@ -82,11 +83,29 @@ export const WEATHER_FIELDS: readonly WeatherFieldDef[] = [
     },
 ];
 
+/** The side of an item's icon square its value text hangs off. */
+export type WeatherFieldOrientation = 'bottom' | 'top' | 'left' | 'right';
+
+export interface WeatherFieldOrientationDef {
+    id: WeatherFieldOrientation;
+    /** Label shown in the property panel. */
+    label: string;
+}
+
+/** The orientations the property panel offers, in the order it lists them. */
+export const WEATHER_FIELD_ORIENTATIONS: readonly WeatherFieldOrientationDef[] = [
+    { id: 'bottom', label: 'Bottom' },
+    { id: 'top', label: 'Top' },
+    { id: 'left', label: 'Left' },
+    { id: 'right', label: 'Right' },
+];
+
 /**
  * One placed reading: where its icon sits inside the widget, how big, and in what colour.
  *
  * `x`/`y` are relative to the widget's top-left, not the canvas: the widget moves as one, and its
- * items move with it. The value text hangs below the icon square, inside the widget's clip.
+ * items move with it. The value text hangs off one side of the icon square, inside the widget's
+ * clip.
  */
 export interface WeatherFieldPlacement {
     field: WeatherFieldId;
@@ -99,6 +118,11 @@ export interface WeatherFieldPlacement {
      * before this field existed, which means `1`.
      */
     text_scale?: number;
+    /**
+     * The side of the icon square the value text hangs off. Absent in a design written before this
+     * field existed, which means `'bottom'` -- the side every value was drawn on before.
+     */
+    orientation?: WeatherFieldOrientation;
 }
 
 /** Nothing may be drawn smaller than this, and nothing larger: the widget is a face, not a screen. */
@@ -114,8 +138,15 @@ export const WEATHER_FIELD_MIN_TEXT_SCALE = 0.5;
 export const WEATHER_FIELD_MAX_TEXT_SCALE = 4;
 export const WEATHER_FIELD_DEFAULT_TEXT_SCALE = 1;
 
+/** The side a freshly added item's value reads on: the side the widget has always drawn its values on. */
+export const WEATHER_FIELD_DEFAULT_ORIENTATION: WeatherFieldOrientation = 'bottom';
+
 export function isWeatherFieldId(value: unknown): value is WeatherFieldId {
     return WEATHER_FIELDS.some((definition) => definition.id === value);
+}
+
+export function isWeatherFieldOrientation(value: unknown): value is WeatherFieldOrientation {
+    return WEATHER_FIELD_ORIENTATIONS.some((definition) => definition.id === value);
 }
 
 /** The value text's font size: half the icon square, but never smaller than a readable line. */
@@ -129,15 +160,27 @@ export function weatherFieldTextScale(item: { text_scale?: number }): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : WEATHER_FIELD_DEFAULT_TEXT_SCALE;
 }
 
+/**
+ * An item's value-text orientation. A design written before the choice existed has no `orientation`
+ * and reads as `'bottom'`, so old designs render exactly as they always did.
+ */
+export function weatherFieldOrientation(
+    item: Pick<WeatherFieldPlacement, 'orientation'>,
+): WeatherFieldOrientation {
+    const value = item.orientation;
+    return isWeatherFieldOrientation(value) ? value : WEATHER_FIELD_DEFAULT_ORIENTATION;
+}
+
 /** How tall an item is on the canvas: the icon square, a gap, and the value line. */
 export function weatherFieldRowHeight(size: number, textScale = 1): number {
     return size + Math.max(2, Math.round(weatherFieldFontSize(size) * textScale)) + 2;
 }
 
 /**
- * The item's value as it is drawn: the reading in display units, or a dash when there is no
- * forecast yet -- a widget before its first fetch shows the layout, not invented numbers. The sun
- * fields answer with the board's own `--:--` for a missing time, the way the board's module does.
+ * The item's value as it is drawn: the reading in display units with its unit stuck to the number
+ * the way the board draws it, or a dash when there is no forecast yet -- a widget before its first
+ * fetch shows the layout, not invented numbers. The sun fields answer with the board's own `--:--`
+ * for a missing time, the way the board's module does.
  */
 export function weatherFieldValue(field: WeatherFieldId, forecast: YrForecastReport | undefined): string {
     const isSun = field === 'sunrise' || field === 'sunset';
@@ -148,17 +191,17 @@ export function weatherFieldValue(field: WeatherFieldId, forecast: YrForecastRep
         case 'condition':
             return forecast.now.condition;
         case 'precipitation':
-            return `${forecast.now.rain1h.toFixed(1)} mm`;
+            return `${forecast.now.rain1h.toFixed(1)}mm`;
         case 'wind':
-            return `${forecast.now.windSpeedKmh.toFixed(1)} km/h ${cardinal(forecast.now.windDirDeg)}`;
+            return `${forecast.now.windSpeedKmh.toFixed(1)}km/h ${cardinal(forecast.now.windDirDeg)}`;
         case 'temperature':
-            return `${forecast.now.temperature.toFixed(1)} \u00b0C`;
+            return `${forecast.now.temperature.toFixed(1)}\u00b0C`;
         case 'feels_like':
-            return `${forecast.now.feelsLike.toFixed(1)} \u00b0C`;
+            return `${forecast.now.feelsLike.toFixed(1)}\u00b0C`;
         case 'humidity':
-            return `${Math.round(forecast.now.humidity)} %`;
+            return `${Math.round(forecast.now.humidity)}%`;
         case 'pressure':
-            return `${Math.round(forecast.now.pressure)} hPa`;
+            return `${Math.round(forecast.now.pressure)}hPa`;
         case 'sunrise':
             return forecast.sun?.sunrise ?? '--:--';
         case 'sunset':
@@ -207,6 +250,11 @@ export function weatherFieldProblems(fields: readonly WeatherFieldPlacement[]): 
         ) {
             problems.push(
                 `${name}'s text size is ${item.text_scale}, outside ${WEATHER_FIELD_MIN_TEXT_SCALE}..${WEATHER_FIELD_MAX_TEXT_SCALE}`,
+            );
+        }
+        if (item.orientation !== undefined && !isWeatherFieldOrientation(item.orientation)) {
+            problems.push(
+                `${name}'s value side ${String(item.orientation)} is not one of ${WEATHER_FIELD_ORIENTATIONS.map((d) => d.id).join(', ')}`,
             );
         }
     }

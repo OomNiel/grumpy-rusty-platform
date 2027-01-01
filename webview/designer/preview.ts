@@ -3871,18 +3871,65 @@ export interface PreviewOptions {
  * board's widget clip is its cell.
  */
 /**
- * Weather (YR) (`widgets/yr_weather.rs`): the block, and before a fetch the placeholder dashes in the
- * chosen font. The design's placed forecast items are drawn over this by the canvas (see forecast.ts),
- * so the widget's own preview only draws the card when nothing is placed.
+ * Weather (YR) (`widgets/yr_weather.rs`): the block, the Current/Tomorrow bar when the design placed
+ * one, and before a fetch the placeholder dashes in the chosen font. The design's placed forecast
+ * items are drawn over this by the canvas (see forecast.ts), so the widget's own preview only draws
+ * the card when nothing is placed.
  */
+/** The padding above and below a day button's label; mirrors `DAY_BUTTON_PAD` in the crate, so the
+ * canvas bar resizes with the font it wears exactly as the board's does. */
+const WEATHER_BUTTON_PADDING = 2;
+
 function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidget, _state: VisualState): void {
     const style = resolveVisual(designStyle(widget, stylePanel()), 'normal');
     const rect = rectOf(widget);
     drawBlock(context, rect, style);
+    let face = blockInner(rect, style);
+    // The day bar: docked along the bottom of the widget's inner rect, its height the button font's
+    // line height plus the padding on each side, each label centred in its half of the width with
+    // the odd pixel going to Tomorrow -- the very rects the crate's `day_button_rects` hits, and the
+    // card face is inset above it so the two never fight for the same pixels.
+    if (boolProp(widget.props, 'day_buttons', false)) {
+        const font = stringProp(widget.props, 'button_font') || style.font;
+        const colour = colourProp(widget.props, 'button_color') ?? style.text;
+        // The magnification the board draws the labels at, clamped to what the widget holds; the
+        // bar's height is the scaled line height plus the padding on each side -- the crate's
+        // `scaled_button_line_height` formula -- so the bar grows with the labels it carries.
+        const scale = Math.min(Math.max(numberProp(widget.props, 'button_scale', 1), 0.5), 4);
+        const lineHeight = glyphMetrics(font).lineHeight;
+        const labelHeight = Math.abs(scale - 1) < 0.001
+            ? lineHeight
+            : Math.floor(lineHeight * scale + 1);
+        const barH = labelHeight + WEATHER_BUTTON_PADDING * 2;
+        const barTop = face.y + Math.max(0, face.h - barH);
+        const barArea = face.y + face.h - barTop;
+        const half = Math.max(0, Math.floor(face.w / 2));
+        if (barArea > 0 && half > 0) {
+            drawTextIn(
+                context,
+                { x: face.x, y: barTop, w: half, h: barArea },
+                'Current',
+                font,
+                colour,
+                { align: 'center', verticalAlign: 'middle', scale },
+            );
+        }
+        if (barArea > 0 && face.w - half > 0) {
+            drawTextIn(
+                context,
+                { x: face.x + half, y: barTop, w: face.w - half, h: barArea },
+                'Tomorrow',
+                font,
+                colour,
+                { align: 'center', verticalAlign: 'middle', scale },
+            );
+        }
+        face = { x: face.x, y: face.y, w: face.w, h: Math.max(0, barTop - face.y) };
+    }
     if ((widget.fields ?? []).length > 0) {
         return;
     }
-    const content = rectInset(blockInner(rect, style), allEdges(3));
+    const content = rectInset(face, allEdges(3));
     if (rectEmpty(content)) {
         return;
     }

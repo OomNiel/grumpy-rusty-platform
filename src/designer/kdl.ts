@@ -28,6 +28,7 @@ import { layoutToGrid, trackSpec, type GridLayout } from './grid';
 import { widgetSpec } from './catalog';
 import { supportsFontAttribute } from './fonts';
 import { appearanceExpression, styleValuesOf } from './appearance';
+import { weatherFieldOrientation } from './weatherFields';
 
 /** Escapes a value for a KDL quoted string. */
 function quote(value: string): string {
@@ -145,13 +146,19 @@ function widgetLine(
     }
     if (widget.tag === 'yr_weather' && (widget.fields ?? []).length > 0) {
         // The placed readings travel to the board as one attribute: each item's id, position, icon
-        // size and colour. The crate parses the same list and draws each item where the canvas did.
+        // size and colour, then the value-text magnification and the side of the icon its value
+        // reads on, both only when they are not their defaults. They ride as trailing parts rather
+        // than named arguments, so a design with every value at native size under its icon encodes
+        // exactly as it always did; an orientation without a custom scale keeps a `1` placeholder
+        // so the parts line up.
         const encoded = (widget.fields ?? [])
             .map((field) => {
-                const text = field.text_scale !== undefined && field.text_scale !== 1
-                    ? `,${field.text_scale}`
-                    : '';
-                return `${field.field}:${field.x},${field.y},${field.size},${field.color}${text}`;
+                const orientation = weatherFieldOrientation(field);
+                const scale = field.text_scale !== undefined && field.text_scale !== 1
+                    ? String(field.text_scale)
+                    : orientation === 'bottom' ? '' : '1';
+                const tail = scale === '' ? '' : `,${scale}${orientation === 'bottom' ? '' : `,${orientation}`}`;
+                return `${field.field}:${field.x},${field.y},${field.size},${field.color}${tail}`;
             })
             .join(';');
         parts.push(`fields=${quote(encoded)}`);
