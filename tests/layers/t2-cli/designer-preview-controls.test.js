@@ -70,6 +70,16 @@ function boot(doc) {
         delete require.cache[require.resolve(BUNDLE)];
     }
     const canvas = env.root.descendants().find((element) => element.tagName === 'CANVAS');
+    // The designer opens at 150%, but a click's design pixels are client pixels divided by the zoom, so a
+    // test that clicks at a widget's coordinates wants the canvas back at 100% first.
+    const zoomSelect = env.root.descendants()
+        .filter((element) => element.tagName === 'SELECT')
+        .find((select) => select.children.some((option) => option.textContent === '200%'));
+    if (zoomSelect !== undefined) {
+        zoomSelect.value = '1';
+        zoomSelect.emit('change');
+    }
+
     ok(canvas !== undefined, 'the panel made a canvas');
     return { ...env, canvas, calls: canvas.context.calls };
 }
@@ -861,10 +871,12 @@ test('a clock draws hour and minute ticks, three hands in their own colours, and
     ok(labels.length > 0, 'the hour numbers were drawn');
     ok(labels.every((call) => call.args[2] === 1 && call.args[3] === 1), 'one pixel per block at size 1');
 
-    // ...and `Number size` magnifies them.
+    // ...and `Number size` magnifies them: nine pixels per ink pixel, grey at the edges
+    // (the crate resamples, so a fractional size anti-aliases instead of tiling).
     const big = fillsWithColour(at({ label_scale: 3 }).calls, css565('#ffffff'));
     ok(big.length > 0, 'the numbers are still drawn at size 3');
-    ok(big.every((call) => call.args[2] === 3 && call.args[3] === 3), 'three-by-three blocks');
+    ok(big.every((call) => call.args[2] === 1 && call.args[3] === 1), 'one pixel per destination pixel');
+    equal(big.length, labels.length * 9, 'nine destination pixels per ink pixel at size 3');
 });
 
 test('a clock leaves the numbers out when asked, and draws nothing in a box too small for a tick', () => {
@@ -1041,7 +1053,8 @@ test('a clock draws its numbers in the block size the face really uses', () => {
     ok(tiny.every((call) => call.args[2] === 1 && call.args[3] === 1), 'one pixel per block in Tiny3x5');
     const scaled = numeralsOf('Scaled6x10');
     ok(scaled.length > 0);
-    ok(scaled.every((call) => call.args[2] === 2 && call.args[3] === 2), 'two-by-two blocks in Scaled6x10');
+    ok(scaled.every((call) => call.args[2] === 1 && call.args[3] === 1), 'one pixel per destination pixel');
+    equal(scaled.length, tiny.length * 4, 'four destination pixels per source pixel in Scaled6x10');
 });
 
 test('a clock draws its date block: the weekday, the month and year, and the day in its box', () => {

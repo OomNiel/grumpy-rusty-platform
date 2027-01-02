@@ -1172,6 +1172,30 @@ screen {
 /// all of them; a colour the design leaves out falls back to `ClockWidget::new`'s own, which is what a
 /// hand-written `add_clock` would draw.
 #[test]
+#[test]
+fn a_clock_takes_a_fractional_label_scale() {
+    // A fractional size is a float in the markup, and it reaches the builder as one: the crate
+    // resamples the glyphs, so the numerals anti-alias instead of tiling.
+    let rust_code = compile_kdl_to_rust(
+        r##"screen id="ClockFace" width=200 height=200 {
+    grid cols="200px" rows="200px" gap=0 padding=0 {
+        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 label_scale=1.5
+    }
+}"##,
+    )
+    .unwrap();
+    assert!(rust_code.contains("label_scale: 1.5"), "fractional:\n{rust_code}");
+    let screen = parse_kdl_screen(
+        r##"screen id="ClockFace" width=200 height=200 {
+    grid cols="200px" rows="200px" gap=0 padding=0 {
+        clock id="Clk" col=0 row=0 hour=7 minute=45 second=30 label_scale=1.5
+    }
+}"##,
+    )
+    .unwrap();
+    assert!(serialize_kdl_screen(&screen).contains("label_scale=1.5"), "and writes back");
+}
+
 fn a_clock_reaches_the_builder_with_its_time_and_colours() {
     let rust_code = compile_kdl_to_rust(
         r##"

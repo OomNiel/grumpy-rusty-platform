@@ -90,6 +90,16 @@ function paintClock(font) {
             fonts: font === undefined ? {} : { face: font },
         },
     });
+    // The designer opens at 150%, but a click's design pixels are client pixels divided by the zoom, so a
+    // test that clicks at a widget's coordinates wants the canvas back at 100% first.
+    const zoomSelect = root.descendants()
+        .filter((element) => element.tagName === 'SELECT')
+        .find((select) => select.children.some((option) => option.textContent === '200%'));
+    if (zoomSelect !== undefined) {
+        zoomSelect.value = '1';
+        zoomSelect.emit('change');
+    }
+
 
     const canvas = root.descendants().find((element) => element.tagName === 'CANVAS');
     ok(canvas !== undefined, 'there is a canvas');

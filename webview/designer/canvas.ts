@@ -102,7 +102,7 @@ export class CanvasView {
     private selected?: string;
     private drag?: Drag;
     private guides: Guide[] = [];
-    private zoom = 1;
+    private zoom = 1.5;
     /**
      * The view being edited, or `undefined` until the panel says which.
      *

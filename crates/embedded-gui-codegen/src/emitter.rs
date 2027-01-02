@@ -474,6 +474,7 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                     _ => "None".to_string(),
                 };
                 let opacity = (u16::from(*date_box_opacity) * 255 / 100) as u8;
+                let label_scale_literal = float_literal(*label_scale);
                 let weekday_scale_literal = float_literal(*weekday_scale);
                 let month_scale_literal = float_literal(*month_scale);
                 let day_scale_literal = float_literal(*day_scale);
@@ -482,7 +483,7 @@ pub fn generate_rust_code(screen: &ScreenDef) -> String {
                     "        let {} = gui.add_clock_styled(cells[{}], ClockWidget {{ hour: {}, minute: {}, second: {}, year: {}, month: {}, day: {}, hour_color: {}, minute_color: {}, second_color: {}, hour_width: {}, minute_width: {}, second_width: {}, hour_tick_color: {}, minute_tick_color: {}, label_color: {}, label_scale: {}, label_inset: {:.1}, show_labels: {}, date_font: {}, date_color: {}, weekday_scale: {}, month_scale: {}, day_scale: {}, date_offset: {}, show_weekday: {}, show_month: {}, show_date: {}, date_box_fill: {}, date_box_border: {}, date_box_border_width: {}, date_box_radius: {}, date_box_opacity: {} }}, {})?;",
                     var_name, idx, hour, minute, second, year, month, day, hour_c, minute_c, second_c,
                     hour_width, minute_width, second_width,
-                    hour_tick, minute_tick, label, label_scale, label_inset, show_labels, date_face,
+                    hour_tick, minute_tick, label, &label_scale_literal, label_inset, show_labels, date_face,
                     date_c, weekday_scale_literal, month_scale_literal, day_scale_literal, date_offset,
                     show_weekday, show_month, show_date, box_fill, box_border, date_box_border_width,
                     date_box_radius, opacity, st

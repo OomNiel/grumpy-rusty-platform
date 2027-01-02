@@ -626,7 +626,7 @@ pub fn parse_widget(node: &KdlNode) -> Result<(GridPlacementDef, WidgetDef), Cod
             let hour = get_i64_prop(node, "hour").unwrap_or(10).clamp(0, 23) as u8;
             let minute = get_i64_prop(node, "minute").unwrap_or(10).clamp(0, 59) as u8;
             let second = get_i64_prop(node, "second").unwrap_or(0).clamp(0, 59) as u8;
-            let label_scale = get_i64_prop(node, "label_scale").unwrap_or(1).clamp(1, 4) as u8;
+            let label_scale = get_f64_prop(node, "label_scale").unwrap_or(1.0).clamp(1.0, 4.0) as f32;
             // In character widths, in tenths: the Designer's Number inset steps by 0.1, and 0.5 is what
             // a clock that says nothing gets (the shipping look since 2026-10-21).
             let label_inset = get_f64_prop(node, "label_inset")

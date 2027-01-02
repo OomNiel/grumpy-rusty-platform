@@ -742,6 +742,53 @@ function propertyControl(
                 select.append(orphan);
             }
             select.value = current;
+            // The select takes the row's width, so a long name -- "Medium 5x7 (drawn)", or a declared font
+            // with a long id -- would run under the dropdown handle. Shorten each option with a trailing
+            // `...` until its text fits the width left of the handle; the value (what is stored) is untouched,
+            // and the full name is still in the open list. Measured after the row is in the pane, when the
+            // select has a real width, and again if the pane is resized.
+            const collectOptions = (node: HTMLElement): HTMLOptionElement[] => {
+                const found: HTMLOptionElement[] = [];
+                for (const child of node.children) {
+                    if (child.tagName === 'OPTION') {
+                        found.push(child as HTMLOptionElement);
+                    }
+                    found.push(...collectOptions(child as HTMLElement));
+                }
+                return found;
+            };
+            const originalTexts = collectOptions(select).map((option) => ({ option, text: option.textContent ?? '' }));
+            const fitFontOptions = () => {
+                const width = select.clientWidth;
+                if (!width) {
+                    return;
+                }
+                const available = width - 24; // the dropdown handle, and the box's padding
+                const context = document.createElement('canvas').getContext('2d');
+                if (!context) {
+                    return;
+                }
+                try {
+                    context.font = getComputedStyle(select).font;
+                } catch {
+                    // A font the canvas cannot parse measures as the default; the cut is still honest.
+                }
+                for (const { option, text } of originalTexts) {
+                    if (!text || context.measureText(text).width <= available) {
+                        option.textContent = text;
+                        continue;
+                    }
+                    let cut = text;
+                    while (cut.length > 1 && context.measureText(`${cut}...`).width > available) {
+                        cut = cut.slice(0, -1);
+                    }
+                    option.textContent = cut.length < text.length ? `${cut}...` : text;
+                }
+            };
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(fitFontOptions);
+            }
+            window.addEventListener('resize', fitFontOptions);
             select.addEventListener('change', () => onChange(select.value));
             // A font is removed from where it is chosen. The list is the only place a declared font appears, so
             // right-clicking it is the shortest path to "I do not want this one" -- and removing it clears the

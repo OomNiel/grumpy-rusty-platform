@@ -3518,8 +3518,9 @@ mod weather_day_button_tests {
             Some(Style::panel().border.color),
             "the panel's own border is what the widget wears to begin with"
         );
-        assert_eq!(day0(&mut ctx), Some(ink), "and both buttons wear their own ink");
-        assert_eq!(day1(&mut ctx), Some(ink));
+        // Day 0 is the default selection, so it wears red; Day 1 keeps the button's ink.
+        assert_eq!(day0(&mut ctx), Some(Rgb565::RED), "Day 0 starts red");
+        assert_eq!(day1(&mut ctx), Some(ink), "and Day 1 wears its own ink");
 
         // A finger on the Day 1 half: only that button's outline turns white, and the widget is
         // neither focused nor pressed.
@@ -3531,13 +3532,13 @@ mod weather_day_button_tests {
             "a finger on the bar leaves the widget's own border alone"
         );
         assert_eq!(day1(&mut ctx), Some(Rgb565::WHITE), "the touched button turns white");
-        assert_eq!(day0(&mut ctx), Some(ink), "and the other button keeps its ink");
+        assert_eq!(day0(&mut ctx), Some(Rgb565::RED), "and the selected Day 0 stays red");
 
-        // Lifting the finger there shows that day and puts the outline back.
+        // Lifting the finger there shows that day, and the red moves with the selection.
         point(&mut ctx, 75, 52, PointerState::Released);
         assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "the tap showed the other day");
-        assert_eq!(day1(&mut ctx), Some(ink), "the outline goes with the finger");
-        assert_eq!(day0(&mut ctx), Some(ink));
+        assert_eq!(day1(&mut ctx), Some(Rgb565::RED), "Day 1 turns red when selected");
+        assert_eq!(day0(&mut ctx), Some(ink), "and Day 0 goes back to the button's ink");
         assert_eq!(border(&mut ctx), Some(Style::panel().border.color));
 
         // A finger that slides onto the other button marks that one instead, and a drag still
@@ -3545,7 +3546,7 @@ mod weather_day_button_tests {
         point(&mut ctx, 75, 52, PointerState::Pressed);
         point(&mut ctx, 25, 52, PointerState::Moved);
         assert_eq!(day0(&mut ctx), Some(Rgb565::WHITE), "the mark follows the finger");
-        assert_eq!(day1(&mut ctx), Some(ink), "and leaves the button it was on");
+        assert_eq!(day1(&mut ctx), Some(Rgb565::RED), "and leaves the selected button red");
         point(&mut ctx, 25, 52, PointerState::Released);
         assert_eq!(shown(&ctx, id), WeatherDay::Tomorrow, "a flick across the bar is no tap");
         assert_eq!(day0(&mut ctx), Some(ink), "and the mark is cleared on the release");

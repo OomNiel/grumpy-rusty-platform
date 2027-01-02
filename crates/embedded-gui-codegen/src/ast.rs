@@ -237,7 +237,7 @@ pub enum WidgetDef {
         minute_tick_color: Option<String>,
         label_color: Option<String>,
         /// How many pixels each glyph pixel of the numerals covers; `1` is the font's own size.
-        label_scale: u8,
+        label_scale: f32,
         /// How far the numerals sit inside the tick ring, in character widths (tenths are meaningful).
         label_inset: f32,
         show_labels: bool,

@@ -7,9 +7,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 `package.json`; until the extension reaches the Marketplace it is installed from the packaged
 `.vsix`.
 
-## [Unreleased]
+## [0.19.55] - 2027-02-01
 
-_Nothing yet._
+### Added
+
+- **The Clock widget's Number size may be a fraction.** `label_scale` is now a float (1.0-4.0),
+  so a design can ask for `1.5` instead of rounding to 2: the crate resamples the glyph bitmaps
+  with area-averaged coverage, painting each destination pixel as grey as the fraction of its
+  source square that is ink. Integer scales are unchanged, the Designer preview draws the same
+  anti-aliased numerals, and the markup carries the fraction as `label_scale=1.5`.
+
+### Changed
+
+- **The Designer opens at 150% zoom.** The canvas default zoom went from 100% to 150%, so a
+  design is larger on first open; the zoom menu still offers 50%–300%.
+- **The `Vector, scale 2` and `Vector, scale 3` fonts are no longer offered.** The font picker
+  now lists only the six bitmap faces (`Tiny 3x5`, `Medium 4x7`, `Scaled 6x10`, `Medium 5x7`,
+  `Mono 6x10`, `Mono 8x16`). Designs that already name a Vector font still draw it.
+- **Long font names truncate with `...` in the font list.** A name that would run under the
+  dropdown handle is shortened with a trailing `...` so it fits the box; the stored value is
+  unchanged and the full name shows when the list is opened.
+
+## [0.19.54] - 2027-01-02
+
+### Changed
+
+- **The Weather widget's selected day button is red.** The button for the day the face shows
+  draws its label and hairline in red, so the last selection stands out: Day 0 is red by default,
+  and tapping Day 1 moves the red to Day 1 and returns Day 0 to the button ink. The hairline
+  still turns white while a button is held.
 
 ## [0.19.53] - 2027-01-01
 

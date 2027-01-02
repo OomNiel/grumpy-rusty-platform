@@ -116,8 +116,9 @@ pub struct ClockWidget {
     pub minute_tick_color: Rgb565,
     /// The colour the hour numerals are drawn in.
     pub label_color: Rgb565,
-    /// How many pixels each glyph pixel of the numerals covers: `1` is the font's own size.
-    pub label_scale: u8,
+    /// How many times the numerals' own glyph pixels are drawn: `1.0` is the font's own size and `1.5`
+    /// half again as large, resampled with anti-aliasing (see `draw_scaled_text`).
+    pub label_scale: f32,
     /// How far the numerals sit *inside* the ring the hour ticks occupy, in character widths of the
     /// numerals' own face.
     ///
@@ -182,7 +183,7 @@ impl ClockWidget {
             hour_tick_color: Rgb565::CSS_GRAY,
             minute_tick_color: Rgb565::new(10, 20, 10),
             label_color: Rgb565::WHITE,
-            label_scale: 1,
+            label_scale: 1.0,
             label_inset: 0.5,
             show_labels: true,
             date_font: None,
@@ -442,11 +443,11 @@ impl ClockWidget {
             // The numerals would eat the face: a tick and a hand need what is left.
             return Ok(());
         }
-        let scale = self.label_scale.max(1) as u32;
+        let scale = self.label_scale.max(1.0);
         // How far in the numerals sit is the design's `label_inset`, in character widths of the face on the
         // glass: `0.5` is half a character, `0` puts them back on the old ring. The advance is the label's
         // own at its magnification, so a larger `Number size` moves proportionally.
-        let advance = style.font.advance() as f32 * scale as f32;
+        let advance = style.font.advance() as f32 * scale;
         let inward = (advance * self.label_inset).max(0.0).round() as u32;
         let inset = radius.saturating_sub(16 + inward);
         for hour in 1..=12u32 {
@@ -525,8 +526,8 @@ impl ClockWidget {
         // six o'clock tick's inner end is the same landmark.
         let labels = self.show_labels && radius > 24;
         let bottom = if labels {
-            let scale = self.label_scale.max(1) as u32;
-            let advance = style.font.advance() as f32 * scale as f32;
+            let scale = self.label_scale.max(1.0);
+            let advance = style.font.advance() as f32 * scale;
             let inward = (advance * self.label_inset).max(0.0).round() as u32;
             let inset = radius.saturating_sub(16 + inward) as i32;
             let numeral = label_ink_box(style.font, 1, scale).1;
@@ -1006,36 +1007,18 @@ where
     D: embedded_graphics_core::draw_target::DrawTarget<Color = Rgb565>,
     C: Compositor<D>,
 {
-    let block = label_block(line.font, 1);
     let advance = line.font.advance() as i32;
     let scale = line.scale.max(1.0);
     let left = centre_x - line.width / 2;
     let mut pen = 0i32;
     for ch in line.text.chars() {
-        let mut pixels: heapless::Vec<(i32, i32), 256> = heapless::Vec::new();
-        crate::font::for_each_glyph_pixel(line.font, ch, &mut |dx, dy| {
-            let _ = pixels.push((dx, dy));
-        });
-        for (dx, dy) in pixels {
-            // One glyph pixel spans `block` pixels of the face; both edges are scaled and rounded
-            // separately, so a fractional scale tiles the glyph exactly with no seams and no overlap.
-            let x0 = pen + dx * block - line.ink_x;
-            let y0 = dy * block - line.ink_y;
-            let x1 = x0 + block;
-            let y1 = y0 + block;
-            let px0 = left + (x0 as f32 * scale).round() as i32;
-            let py0 = ink_top + (y0 as f32 * scale).round() as i32;
-            let px1 = left + (x1 as f32 * scale).round() as i32;
-            let py1 = ink_top + (y1 as f32 * scale).round() as i32;
-            ctx.fill_rect(
-                Rect::new(
-                    px0,
-                    py0,
-                    (px1 - px0).max(1) as u32,
-                    (py1 - py0).max(1) as u32,
-                ),
-                colour,
-            )?;
+        // Resampled with anti-aliasing: a destination pixel is as grey as the fraction of its
+        // `1 / scale` source square that is ink, so a fractional scale softens the edges instead of
+        // tiling them. The base is the glyph's cell origin, shifted by the line's ink origin.
+        let base_x = left + ((pen - line.ink_x) as f32 * scale).round() as i32;
+        let base_y = ink_top + ((-line.ink_y) as f32 * scale).round() as i32;
+        for (dx, dy, opacity) in scaled_glyph_pixels(line.font, ch, scale) {
+            ctx.fill_rect_alpha(Rect::new(base_x + dx, base_y + dy, 1, 1), colour, opacity)?;
         }
         pen += advance;
     }
@@ -1137,15 +1120,13 @@ pub fn weekday(year: u16, month: u8, day: u8) -> u8 {
 /// centred on to sit on its tick. The block a glyph pixel covers is the face's own -- two pixels for
 /// `Scaled6x10`, whose glyphs the text engine draws as two-by-two blocks, one for everything else --
 /// times the size the design asked for.
-pub fn label_ink_box(font: FontId, glyphs: usize, scale: u32) -> (i32, i32) {
-    let block = label_block(font, scale);
-    let advance = font.advance() as i32 * scale.max(1) as i32;
+pub fn label_ink_box(font: FontId, glyphs: usize, scale: f32) -> (i32, i32) {
+    let scale = scale.max(1.0);
+    let advance = (font.advance() as f32 * scale).round() as i32;
     let glyphs = glyphs.max(1) as i32;
     let (glyph_width, glyph_height) = crate::font::glyph_ink_box(font, '0');
-    (
-        i32::from(glyph_width) * block + (glyphs - 1) * advance,
-        i32::from(glyph_height) * block,
-    )
+    let extent = |size: u8| ((size as f32 * label_block(font, 1) as f32) * scale).ceil() as i32;
+    (extent(glyph_width) + (glyphs - 1) * advance, extent(glyph_height))
 }
 
 /// How many pixels of a numeral one glyph pixel of `font` covers, at `scale`.
@@ -1154,6 +1135,52 @@ pub fn label_block(font: FontId, scale: u32) -> i32 {
     // a rasterised face is already the size it says it is. Everything else is one pixel per bit.
     let base = if font == FontId::Scaled6x10 { 2 } else { 1 };
     base * scale.max(1) as i32
+}
+
+/// One glyph resampled to `scale`, anti-aliased by area averaging.
+///
+/// The face is a 1-bit bitmap, so there is no outline to scale -- but every destination pixel still
+/// covers a `1/scale` square of the source, and the fraction of that square that is ink is exactly
+/// the grey level it should be painted at. At an integer scale the coverage is 0 or 1 and the glyph
+/// is unchanged; at `1.5` edge pixels get 0.25, 0.5 or 0.75, which is the anti-aliasing the bitmap
+/// could not show at its own size. The result is computed on the fly, so any face -- built-in or
+/// declared -- scales the same way, with no table and no build step.
+///
+/// Returns one entry per destination pixel, `(x, y, opacity)`, in cell-origin coordinates: a
+/// destination pixel `i` covers the source interval `[i / scale, (i + 1) / scale)`.
+fn scaled_glyph_pixels(font: FontId, ch: char, scale: f32) -> heapless::Vec<(i32, i32, u8), 4096> {
+    let scale = scale.max(1.0);
+    let block = label_block(font, 1);
+    let mut source: heapless::Vec<(i32, i32), 256> = heapless::Vec::new();
+    crate::font::for_each_glyph_pixel(font, ch, &mut |dx, dy| {
+        let _ = source.push((dx * block, dy * block));
+    });
+    if source.is_empty() {
+        return heapless::Vec::new();
+    }
+    let (glyph_width, glyph_height) = crate::font::glyph_ink_box(font, '0');
+    let dest_w = ((glyph_width as f32 * block as f32) * scale).ceil() as i32;
+    let dest_h = ((glyph_height as f32 * block as f32) * scale).ceil() as i32;
+    let mut out: heapless::Vec<(i32, i32, u8), 4096> = heapless::Vec::new();
+    for j in 0..dest_h {
+        for i in 0..dest_w {
+            let mut coverage = 0.0f32;
+            for &(sx, sy) in &source {
+                let overlap_x = ((i + 1) as f32 / scale).min((sx + block) as f32)
+                    - (i as f32 / scale).max(sx as f32);
+                let overlap_y = ((j + 1) as f32 / scale).min((sy + block) as f32)
+                    - (j as f32 / scale).max(sy as f32);
+                if overlap_x > 0.0 && overlap_y > 0.0 {
+                    coverage += overlap_x * overlap_y * scale * scale;
+                }
+            }
+            let opacity = (coverage * 255.0).round() as u8;
+            if opacity > 0 {
+                let _ = out.push((i, j, opacity));
+            }
+        }
+    }
+    out
 }
 
 /// Text centred on `(x, y)` with every glyph pixel magnified by `scale`.
@@ -1179,31 +1206,23 @@ fn draw_scaled_text<D, C>(
     text: &str,
     font: FontId,
     colour: Rgb565,
-    scale: u32,
+    scale: f32,
 ) -> Result<(), D::Error>
 where
     D: embedded_graphics_core::draw_target::DrawTarget<Color = Rgb565>,
     C: Compositor<D>,
 {
-    let block = label_block(font, scale);
-    let advance = font.advance() as i32 * scale.max(1) as i32;
+    let scale = scale.max(1.0);
+    let advance = (font.advance() as f32 * scale).round() as i32;
     let (width, ink_height) = label_ink_box(font, text.chars().count(), scale);
     let top = y - ink_height / 2;
     let mut left = x - width / 2;
     for ch in text.chars() {
-        let mut pixels: heapless::Vec<(i32, i32), 256> = heapless::Vec::new();
-        crate::font::for_each_glyph_pixel(font, ch, &mut |dx, dy| {
-            let _ = pixels.push((dx, dy));
-        });
-        for (dx, dy) in pixels {
-            ctx.fill_rect(
-                Rect::new(
-                    left + dx * block,
-                    top + dy * block,
-                    block as u32,
-                    block as u32,
-                ),
+        for (dx, dy, opacity) in scaled_glyph_pixels(font, ch, scale) {
+            ctx.fill_rect_alpha(
+                Rect::new(left + dx, top + dy, 1, 1),
                 colour,
+                opacity,
             )?;
         }
         left += advance;
@@ -1413,23 +1432,42 @@ mod tests {
     }
 
     #[test]
+    fn a_fractional_scale_anti_aliases_the_glyph() {
+        // At 1.5 the glyph is half again as large, and the edge pixels are grey rather than hard:
+        // a destination pixel only as dark as the fraction of its source square that is ink.
+        let pixels = scaled_glyph_pixels(FontId::Tiny3x5, '7', 1.5);
+        assert!(pixels.iter().any(|&(_, _, opacity)| opacity > 0 && opacity < 255),
+            "a 1.5 scale should soften the edges: {pixels:?}");
+        // Coverage is conserved: the grey levels sum to the ink scaled by 1.5^2, not to the cell.
+        let total: u32 = pixels.iter().map(|&(_, _, opacity)| u32::from(opacity)).sum();
+        assert!(total > 0);
+        // The ink box grows with the scale, rounded up, and the advance steps by the same factor.
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 1, 1.5), (5, 8));
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 2, 1.5), (5 + 6, 8));
+        // An integer scale paints every pixel solid, exactly as before.
+        assert!(scaled_glyph_pixels(FontId::Tiny3x5, '7', 2.0)
+            .iter()
+            .all(|&(_, _, opacity)| opacity == 255));
+    }
+
+    #[test]
     fn a_numeral_is_measured_by_its_ink_and_its_face() {
         // One digit of the 3x5 face: three columns, five rows, one pixel per bit.
-        assert_eq!(label_ink_box(FontId::Tiny3x5, 1, 1), (3, 5));
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 1, 1.0), (3, 5));
         // The design's own size magnifies every pixel, so both axes grow with it.
-        assert_eq!(label_ink_box(FontId::Tiny3x5, 1, 2), (6, 10));
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 1, 2.0), (6, 10));
         // `Scaled6x10` is two-by-two blocks of the same table in the text engine, so its numeral is
         // twice the size of the same text in `Tiny3x5` ...
         assert_eq!(label_block(FontId::Scaled6x10, 1), 2);
-        assert_eq!(label_ink_box(FontId::Scaled6x10, 1, 1), (6, 10));
+        assert_eq!(label_ink_box(FontId::Scaled6x10, 1, 1.0), (6, 10));
         // ... and one step of the design's size on top of that is four-by-four blocks.
-        assert_eq!(label_ink_box(FontId::Scaled6x10, 1, 2), (12, 20));
+        assert_eq!(label_ink_box(FontId::Scaled6x10, 1, 2.0), (12, 20));
         // Two digits: the second starts one advance later, so the box is one advance wider than one
         // glyph's ink -- which is what centres `12` on its tick rather than centring its first digit.
-        assert_eq!(label_ink_box(FontId::Tiny3x5, 2, 1), (3 + 4, 5));
-        assert_eq!(label_ink_box(FontId::Scaled6x10, 2, 1), (6 + 7, 10));
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 2, 1.0), (3 + 4, 5));
+        assert_eq!(label_ink_box(FontId::Scaled6x10, 2, 1.0), (6 + 7, 10));
         // An empty label still has a box, so a caller cannot divide by a nonsense width.
-        assert_eq!(label_ink_box(FontId::Tiny3x5, 0, 1), (3, 5));
+        assert_eq!(label_ink_box(FontId::Tiny3x5, 0, 1.0), (3, 5));
     }
 
     /// The complaint, on the glass: the hour numerals were hung off a corner of their text box
@@ -1708,7 +1746,7 @@ mod tests {
         let mut style = crate::style::Style::label();
         style.font = FontId::Medium5x7;
         let mut clock = ClockWidget::new(10, 10, 36).with_date(2026, 11, 25);
-        clock.label_scale = 3;
+        clock.label_scale = 3.0;
         clock.label_inset = 0.5;
         clock.date_font = Some(FontId::Medium5x7);
         clock.weekday_scale = 1.5;

@@ -1110,9 +1110,16 @@ function propertyProblem(
             }
             return undefined;
         case 'float':
-            return typeof value === 'number' && Number.isFinite(value)
-                ? undefined
-                : `must be a number, got ${value}`;
+            if (typeof value !== 'number' || !Number.isFinite(value)) {
+                return `must be a number, got ${value}`;
+            }
+            if (property.min !== undefined && value < property.min) {
+                return `cannot be less than ${property.min}`;
+            }
+            if (property.max !== undefined && value > property.max) {
+                return `cannot be more than ${property.max}`;
+            }
+            return undefined;
         case 'enum': {
             // A board-supplied list (the status bar's battery pin) is the one to check against; its value may
             // be empty, which means "not chosen" and is valid for an optional property.

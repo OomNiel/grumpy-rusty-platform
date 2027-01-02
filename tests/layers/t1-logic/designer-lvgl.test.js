@@ -411,7 +411,7 @@ test('a design font becomes the nearest LVGL face, and an imported one is approx
     equal(lvglFontFor('my-bdf-face', ['my-bdf-face']).size, 24, 'so a generous stand-in is used, and said so');
     equal(lvglFontFor('nonsense').source, 'default', 'an unknown name falls back rather than failing a build');
     // Nothing may ask for a size LVGL was not built with, and a huge request is capped.
-    for (const id of ['Vector(3)', 'Mono8x16']) {
+    for (const id of ['Mono6x10', 'Mono8x16']) {
         ok(LVGL_FONT_SIZES.includes(lvglFontFor(id).size), `${id} lands on a real size`);
     }
     equal(nearestFontSize(200), 36, 'and a giant font is capped, not turned into a link error');

@@ -536,6 +536,10 @@ impl YrWeatherWidget {
     /// the scale the labels wear, so the buttons resize with the widget, with the face they wear,
     /// and with [`day_button_scale`](Self::day_button_scale).
     ///
+    /// The button for the day the face shows ([`shown`](Self::shown)) wears red -- label and
+    /// hairline alike -- so the last selected day stands out; the other button keeps the button's
+    /// ink. The widget starts on Day 0, so Day 0 is red until a touch on Day 1 moves it.
+    ///
     /// The button a finger is on ([`touched`](Self::touched_day)) trades its ink outline for a white
     /// one, which is the only thing a touch changes about the bar's colours: the widget's own border
     /// is the design's throughout, and the touch is the button's to show.
@@ -559,19 +563,26 @@ impl YrWeatherWidget {
             if button.w == 0 || button.h == 0 {
                 continue;
             }
-            // One pixel all the way round, drawn under the label so a magnified label that reaches
-            // the ring stays legible: the button's own ink, or white while the finger is on it.
+            // The selected day (the one the face shows) wears red -- label and hairline alike --
+            // so the last selection stands out; the other button keeps the button's ink. One pixel
+            // all the way round, drawn under the label so a magnified label that reaches the ring
+            // stays legible: red or the button's ink, or white while the finger is on it.
+            let ink = if day == self.shown {
+                Rgb565::RED
+            } else {
+                color
+            };
             let outline = if self.touched == Some(day) {
                 Rgb565::WHITE
             } else {
-                color
+                ink
             };
             ctx.stroke_rect(button, Border::one(outline))?;
             if (scale - 1.0).abs() < 0.001 {
                 ctx.draw_text_in(
                     button,
                     label,
-                    TextStyle::new(color)
+                    TextStyle::new(ink)
                         .with_font(font)
                         .with_align(TextAlign::Center)
                         .with_vertical_align(VerticalAlign::Middle),
@@ -595,7 +606,7 @@ impl YrWeatherWidget {
                     Rect::new(box_x, box_y, box_w, box_h),
                     label,
                     font,
-                    color,
+                    ink,
                     scale,
                 )?;
             }
@@ -1674,7 +1685,11 @@ mod tests {
         let mut ctx = RenderCtx::new(&mut buffer, area);
         widget.render(&mut ctx, area, style, VisualState::Normal).unwrap();
 
-        for button in [buttons.0, buttons.1] {
+        // Day 0 is the default selection, so it wears red; Day 1 keeps the button's ink.
+        for (button, expected) in [
+            (buttons.0, Rgb565::RED),
+            (buttons.1, ink),
+        ] {
             for (x, y) in [
                 (button.x, button.y),
                 (button.right() - 1, button.y),
@@ -1683,18 +1698,48 @@ mod tests {
             ] {
                 assert_eq!(
                     buffer.pixel_at(x, y),
-                    Some(ink),
-                    "the button's corner at {x},{y} is outlined in the button's ink"
+                    Some(expected),
+                    "the button's corner at {x},{y} is outlined in its ink"
                 );
             }
             // One pixel, not a filled button: a pixel in from both edges the ink stops, so the
             // label still has the bar to sit in.
             assert_ne!(
                 buffer.pixel_at(button.x + 1, button.y + 1),
-                Some(ink),
+                Some(expected),
                 "the outline is a hairline"
             );
         }
+    }
+
+    #[test]
+    fn the_selected_day_button_wears_red() {
+        use crate::render::RenderCtx;
+        use crate::style::{Style, VisualState, WidgetStyle};
+        use crate::test_buffer::TestBuffer;
+        use embedded_graphics_core::pixelcolor::RgbColor;
+
+        let ink = Rgb565::new(0, 63, 0);
+        let mut widget = YrWeatherWidget::new();
+        widget.day_buttons = true;
+        widget.button_color = Some(ink);
+        let area = Rect::new(0, 0, 140, 90);
+        let style = WidgetStyle::new(Style::label());
+        let resolved = style.resolve(VisualState::Normal);
+        let inner = crate::Block::styled(resolved).inner(area);
+        let (day0, day1) = day_button_rects(inner, resolved.font, 1.0);
+
+        // Day 0 is red by default, and selecting Day 1 moves the red to Day 1.
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        widget.render(&mut RenderCtx::new(&mut buffer, area), area, style, VisualState::Normal).unwrap();
+        assert_eq!(buffer.pixel_at(day0.x, day0.y), Some(Rgb565::RED), "Day 0 starts red");
+        assert_eq!(buffer.pixel_at(day1.x, day1.y), Some(ink), "Day 1 starts in the button's ink");
+
+        widget.show_day(WeatherDay::Tomorrow);
+        let mut buffer = TestBuffer::new(area.w, area.h);
+        widget.render(&mut RenderCtx::new(&mut buffer, area), area, style, VisualState::Normal).unwrap();
+        assert_eq!(buffer.pixel_at(day0.x, day0.y), Some(ink), "Day 0 goes back to the button's ink");
+        assert_eq!(buffer.pixel_at(day1.x, day1.y), Some(Rgb565::RED), "Day 1 turns red when selected");
     }
 
     #[test]
@@ -1733,8 +1778,8 @@ mod tests {
         );
         assert_eq!(
             buffer.pixel_at(day0.x, day0.y),
-            Some(ink),
-            "the button the finger is not on keeps its ink outline"
+            Some(Rgb565::RED),
+            "the button the finger is not on keeps its red outline (Day 0 is selected)"
         );
         assert_eq!(
             buffer.pixel_at(day1.x, day1.y),

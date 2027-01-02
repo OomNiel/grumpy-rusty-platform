@@ -1261,11 +1261,11 @@ test('a button gets a WidgetStyle, because the emitter chains its colours onto t
     // always writes those colour properties, so this is not a corner case -- it is every button.
     const doc = document(0, [
         widget('go', 'button', { x: 0, y: 0, width: 100, height: 32 }, {
-            props: { ...defaultProps('button'), text: 'Go', font: 'Vector(2)' },
+            props: { ...defaultProps('button'), text: 'Go', font: 'Mono8x16' },
         }),
     ]);
     const kdl = emitKdl(doc);
-    contains(kdl, 'style.font = FontId::Vector(2)', 'the font is set');
+    contains(kdl, 'style.font = FontId::Mono8x16', 'the font is set');
     contains(kdl, 'WidgetStyle::button().with_normal(', 'and handed over as a WidgetStyle');
     equal(validateDocument(doc).length, 0, 'which is a valid button');
 });

@@ -1,7 +1,7 @@
 /**
  * The design's font vocabulary, expressed in LVGL's.
  *
- * One canvas serves both languages, so a design names a font once — `Mono8x16`, `Vector(3)`, or a face somebody
+ * One canvas serves both languages, so a design names a font once — `Mono8x16`, `Mono6x10`, or a face somebody
  * imported as a BDF. The Rust crate draws those from its own bitmaps. LVGL has no such thing: it carries a family
  * of Montserrat faces at fixed point sizes, compiled in one at a time by `LV_FONT_MONTSERRAT_<size>`.
  *
@@ -40,8 +40,6 @@ const FONT_SIZES: Readonly<Record<string, number>> = {
     Scaled6x10: 14, // line 11
     Mono6x10: 14, // line 12
     Mono8x16: 20, // line 19
-    'Vector(2)': 24, // line 24
-    'Vector(3)': 34, // line 36
 };
 
 /** The size every LVGL build has to carry: `LV_FONT_DEFAULT`. */

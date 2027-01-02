@@ -565,7 +565,7 @@ mod tests {
                 assert_eq!((clock.hour, clock.minute, clock.second), (10, 9, 30));
                 let defaults = crate::widgets::ClockWidget::new(0, 0, 0);
                 assert_eq!(clock.hour_color, defaults.hour_color);
-                assert_eq!(clock.label_scale, 1);
+                assert_eq!(clock.label_scale, 1.0);
                 assert!(clock.show_labels);
             }
             _ => panic!("add_clock did not make a clock"),
@@ -574,14 +574,14 @@ mod tests {
         let mut styled = crate::widgets::ClockWidget::new(3, 4, 5);
         let white = crate::widgets::ClockWidget::new(0, 0, 0).hour_color;
         styled.second_color = white;
-        styled.label_scale = 3;
+        styled.label_scale = 3.0;
         styled.show_labels = false;
         let id = ctx
             .add_clock_styled(Rect::new(0, 110, 100, 100), styled, crate::style::Style::new())
             .unwrap();
         match ctx.node(id).unwrap().kind {
             crate::widgets::WidgetKind::Clock(clock) => {
-                assert_eq!(clock.label_scale, 3);
+                assert_eq!(clock.label_scale, 3.0);
                 assert!(!clock.show_labels);
                 assert_eq!(clock.second_color, white);
                 assert_ne!(clock.second_color, crate::widgets::ClockWidget::new(0, 0, 0).second_color);

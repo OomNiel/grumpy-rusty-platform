@@ -24,6 +24,19 @@ const { createDocument, defaultChildren, defaultProps } = compiled('designer/mod
 
 const BUNDLE = path.join(repoRoot(), 'out', 'webview', 'designer.js');
 
+/** The designer opens at 150%, but a click's design pixels are client pixels divided by the zoom, so a test
+ *  that clicks at a widget's coordinates wants the canvas back at 100% first. */
+function resetZoom(root) {
+    const zoom = root
+        .descendants()
+        .filter((element) => element.tagName === 'SELECT')
+        .find((select) => select.children.some((option) => option.textContent === '200%'));
+    if (zoom !== undefined) {
+        zoom.value = '1';
+        zoom.emit('change');
+    }
+}
+
 test('the designer panel boots, builds itself from the catalogue, and posts its edits', () => {
     const { root, messages, window } = dom.install();
 
@@ -56,6 +69,7 @@ test('the designer panel boots, builds itself from the catalogue, and posts its 
             touchEnabled: false,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
 
@@ -117,7 +131,7 @@ test('the designer panel boots, builds itself from the catalogue, and posts its 
         'and a way back to the default font',
     );
     ok(
-        fontSelect.descendants().some((option) => option.value === 'Vector(2)'),
+        fontSelect.descendants().some((option) => option.value === 'Mono8x16'),
         'the crate\'s own fonts are offered too, since a style expression can select them',
     );
     // The `...` on a font property declares a font from a file and selects it, rather than making the user
@@ -390,6 +404,7 @@ test('a circle tool renders as an arc and edits through its own fields', () => {
             touchEnabled: false,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvasElement = all().find((element) => element.tagName === 'CANVAS');
@@ -442,6 +457,7 @@ test('rectangle, line and triangle paint their own primitive and edit through th
             touchEnabled: false,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvasElement = all().find((element) => element.tagName === 'CANVAS');
@@ -521,6 +537,7 @@ test('a triangle paints its own points, and a point can be dragged wherever the 
             touchEnabled: false,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvasElement = all().find((element) => element.tagName === 'CANVAS');
@@ -602,6 +619,7 @@ test('a middle-click asks for the widget\'s handler, and only when it has one', 
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvasElement = all().find((element) => element.tagName === 'CANVAS');
@@ -659,6 +677,7 @@ test('a middle-click opens the handler of the event selected in the Events list'
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvasElement = all().find((element) => element.tagName === 'CANVAS');
@@ -752,6 +771,24 @@ function boot(doc) {
                 touchEnabled: false,
             },
         });
+        // The designer opens at 150%, but a click's design pixels are client pixels divided by the zoom, so a
+        // test that clicks at a widget's coordinates wants the canvas back at 100% first. The reset redraws
+        // while `getContext` is still wrapped, so the recorded calls are the 100% draw, not the 150% one.
+        const zoom = env.root
+            .descendants()
+            .filter((element) => element.tagName === 'SELECT')
+            .find((select) => select.children.some((option) => option.textContent === '200%'));
+        if (zoom !== undefined) {
+            zoom.value = '1';
+            zoom.emit('change');
+            // Two draws are in the log now, the 150% one and the 100% one: drop both, and draw once more at
+            // 100%, which is the draw the test inspects.
+            env.root
+                .descendants()
+                .find((element) => element.tagName === 'CANVAS')
+                .context.calls.length = 0;
+            zoom.emit('change');
+        }
     } finally {
         proto.getContext = originalGetContext;
     }
@@ -994,6 +1031,7 @@ test('a design that does not validate says so as it opens', () => {
             loadProblems: ['"probe": Box width is above the maximum of 64'],
         },
     });
+    resetZoom(env.root);
 
     const find = (tag) => env.root.descendants().find((element) => element.tagName === tag);
     const footer = find('FOOTER');
@@ -1101,6 +1139,7 @@ test('the toolbar offers a brightness slider only for a panel with a backlight p
                 ...extra,
             },
         });
+        resetZoom(env.root);
         const label = env.root
             .descendants()
             .find((element) => element.className.split(' ').includes('tool-slider'));
@@ -1191,6 +1230,7 @@ test('a two-view design gets view tabs, and a navigate event gets a destination 
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     // The `+` and the `All` overlay are `.view-tab`s too -- the same shape, so the strip looks like one row of
@@ -1278,6 +1318,7 @@ test('the start view, the copy and the overlay are all reachable from the tab st
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const tabs = () =>
@@ -1362,6 +1403,7 @@ test('renaming a view at the top of the designer changes the label the tab shows
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const tabs = () =>
@@ -1422,6 +1464,7 @@ test('a control dragged onto the canvas lands on the view the tab strip is showi
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const tabs = () =>
@@ -1513,6 +1556,7 @@ test('an image widget names its file on the canvas, and draws the picture once t
             touchEnabled: false,
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     const canvas = all().find((element) => element.tagName === 'CANVAS');
@@ -1685,6 +1729,7 @@ test('a Pico document shows its GPIO wiring, and a field posts the whole wiring 
             },
         },
     });
+    resetZoom(root);
 
     const all = () => root.descendants();
     ok(
@@ -1742,6 +1787,7 @@ test('an ESP document shows no Hardware section: its panel is not wired', () => 
             touchEnabled: true,
         },
     });
+    resetZoom(root);
 
     notOk(
         root.descendants().some((element) => element.textContent === 'Hardware'),
@@ -1803,6 +1849,7 @@ test('choosing a bus posts every pin planned for it, with a note saying what mov
             },
         },
     });
+    resetZoom(root);
 
     const all = root.descendants();
     const busSelect = all.find(
@@ -1920,6 +1967,7 @@ test('a wiring that comes back in a report repaints the Hardware fields', () => 
             },
         },
     });
+    resetZoom(root);
 
     const values = () =>
         root
@@ -2015,6 +2063,7 @@ test('an echo of the wiring the panel just sent does not repaint the form', () =
             },
         },
     });
+    resetZoom(root);
 
     const scks = () =>
         root.descendants().filter((element) => element.tagName === 'INPUT' && element.type === 'number' && element.value === '18');
@@ -2091,6 +2140,7 @@ test('the bus list offers SPI0, SPI0-Alt and SPI1, and SPI0-Alt plans the low gr
             },
         },
     });
+    resetZoom(root);
 
     const busSelect = () =>
         root
@@ -2204,6 +2254,7 @@ test('editing the clock pin alone is one number, not a change of group', () => {
             },
         },
     });
+    resetZoom(root);
 
     const sck = root
         .descendants()
@@ -2268,6 +2319,7 @@ test('an overridden pin that the new bus cannot use is replanned rather than kep
             },
         },
     });
+    resetZoom(root);
 
     const all = root.descendants();
     const busSelect = all.find(
@@ -2340,6 +2392,7 @@ test('each pin row says GPIO, shows the module pin, and a dash where there is no
             },
         },
     });
+    resetZoom(root);
 
     const all = root.descendants();
     const labels = all.filter((element) => element.classList?.contains('field-label')).map((e) => e.textContent);

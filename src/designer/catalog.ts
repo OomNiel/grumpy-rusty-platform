@@ -981,7 +981,7 @@ export const KDL_WIDGETS: readonly KdlWidgetSpec[] = [
             // The face comes from the Font field (the style's own font); the size is a magnification,
             // because the built-in faces are fixed bitmaps.
             { name: 'font', kind: 'font', label: 'Number font', defaultValue: '' },
-            { name: 'label_scale', kind: 'int', label: 'Number size', defaultValue: 1, min: 1, max: 4 },
+            { name: 'label_scale', kind: 'float', label: 'Number size', defaultValue: 1, min: 1, max: 4 },
             // How far the hour numbers sit inside the tick ring, in character widths of the number face.
             // A float property, so the panel steps it by 0.1; 0.5 is the shipping look.
             { name: 'label_inset', kind: 'float', label: 'Number inset', defaultValue: 0.5, min: 0, max: 2 },

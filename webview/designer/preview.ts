@@ -2756,7 +2756,7 @@ function previewClock(context: CanvasRenderingContext2D, widget: DesignerWidget,
 
     if (boolProp(widget.props, 'show_labels', true) && radius > 24) {
         const labelColour = colourProp(widget.props, 'label_color') ?? rgb(31, 63, 31);
-        const scale = Math.max(1, Math.trunc(numberProp(widget.props, 'label_scale', 1)));
+        const scale = Math.max(1, numberProp(widget.props, 'label_scale', 1));
         // Sixteen pixels in from the rim, then the design's own inset in character widths (`Number inset`,
         // stepped by 0.1; 0.5 is the shipping look). The advance is the label's own at its magnification.
         const labelAdvance = glyphMetrics(style.font).advance * scale;
@@ -2841,6 +2841,53 @@ function strokeClockLine(
  * face occupies columns 0..2 of its cell and a rasterised one all six or eight. Reading the low bits as
  * high columns is what made every numeral sit a few pixels to the right of its tick.
  */
+/**
+ * One glyph resampled to `scale`, anti-aliased by area averaging -- the crate's `scaled_glyph_pixels`.
+ *
+ * Each destination pixel covers a `1 / scale` square of the source, and is painted as grey as the
+ * fraction of that square that is ink. At an integer scale the coverage is 0 or 1 and the glyph is
+ * unchanged; at `1.5` the edge pixels take 0.25, 0.5 or 0.75, which is the anti-aliasing the
+ * bitmap could not show at its own size.
+ */
+function drawResampledGlyph(
+    context: CanvasRenderingContext2D,
+    rows: readonly number[],
+    columns: number,
+    base: number,
+    scale: number,
+    originX: number,
+    originY: number,
+    colour: Rgb565,
+): void {
+    const unit = Math.max(1, scale);
+    const destWidth = Math.ceil(columns * base * unit);
+    const destHeight = Math.ceil(rows.length * base * unit);
+    for (let j = 0; j < destHeight; j += 1) {
+        for (let i = 0; i < destWidth; i += 1) {
+            let coverage = 0;
+            for (let row = 0; row < rows.length; row += 1) {
+                const bits = rows[row] ?? 0;
+                for (let col = 0; col < columns; col += 1) {
+                    if (!bitSet(bits, columns, col)) {
+                        continue;
+                    }
+                    const overlapX = Math.min((i + 1) / unit, col * base + base) - Math.max(i / unit, col * base);
+                    const overlapY = Math.min((j + 1) / unit, row * base + base) - Math.max(j / unit, row * base);
+                    if (overlapX > 0 && overlapY > 0) {
+                        coverage += overlapX * overlapY * unit * unit;
+                    }
+                }
+            }
+            if (coverage > 0) {
+                context.globalAlpha = Math.min(1, coverage);
+                context.fillStyle = css(colour);
+                context.fillRect(originX + i, originY + j, 1, 1);
+            }
+        }
+    }
+    context.globalAlpha = 1;
+}
+
 function drawClockLabel(
     context: CanvasRenderingContext2D,
     centreX: number,
@@ -2851,26 +2898,16 @@ function drawClockLabel(
     scale: number,
 ): void {
     const metrics = glyphMetrics(font);
-    const block = glyphBlockSize(font) * scale;
+    const base = glyphBlockSize(font);
     const advance = metrics.advance * scale;
     const columns = glyphColumns(font);
-    const inkWidth = columns * block;
-    const inkHeight = glyphRowCount(font) * block;
-    const width = inkWidth + Math.max(0, charCount(text) - 1) * advance;
-    const top = centreY - Math.trunc(inkHeight / 2);
+    const destWidth = Math.ceil(columns * base * scale);
+    const destHeight = Math.ceil(glyphRowCount(font) * base * scale);
+    const width = destWidth + Math.max(0, charCount(text) - 1) * advance;
+    const top = centreY - Math.trunc(destHeight / 2);
     let cursor = centreX - Math.trunc(width / 2);
     for (const ch of text) {
-        const rows = glyphRows(font, ch);
-        for (let row = 0; row < glyphRowCount(font); row += 1) {
-            const bits = rows[row] ?? 0;
-            for (let col = 0; col < columns; col += 1) {
-                if (!bitSet(bits, columns, col)) {
-                    continue;
-                }
-                context.fillStyle = css(colour);
-                context.fillRect(cursor + col * block, top + row * block, block, block);
-            }
-        }
+        drawResampledGlyph(context, glyphRows(font, ch), columns, base, scale, cursor, top, colour);
         cursor += advance;
     }
 }
@@ -2959,25 +2996,20 @@ function drawClockText(
     const left = centreX - Math.trunc(line.width / 2);
     let pen = 0;
     for (const ch of line.text) {
-        const rows = glyphRows(line.font, ch);
-        for (let row = 0; row < glyphRowCount(line.font); row += 1) {
-            const bits = rows[row] ?? 0;
-            for (let col = 0; col < glyphColumns(line.font); col += 1) {
-                if (!bitSet(bits, glyphColumns(line.font), col)) {
-                    continue;
-                }
-                // Both edges are scaled and rounded separately, so a fractional scale tiles the
-                // glyph exactly with no seams and no overlap -- the crate's `draw_ink_line`.
-                const x0 = pen + col * base - line.inkX;
-                const y0 = row * base - line.inkY;
-                const px0 = left + Math.round(x0 * scale);
-                const py0 = inkTop + Math.round(y0 * scale);
-                const px1 = left + Math.round((x0 + base) * scale);
-                const py1 = inkTop + Math.round((y0 + base) * scale);
-                context.fillStyle = css(colour);
-                context.fillRect(px0, py0, Math.max(1, px1 - px0), Math.max(1, py1 - py0));
-            }
-        }
+        // Resampled with anti-aliasing, as the crate's `draw_ink_line`: a destination pixel is
+        // as grey as the fraction of its source square that is ink.
+        const baseX = left + Math.round((pen - line.inkX) * scale);
+        const baseY = inkTop + Math.round(-line.inkY * scale);
+        drawResampledGlyph(
+            context,
+            glyphRows(line.font, ch),
+            glyphColumns(line.font),
+            base,
+            scale,
+            baseX,
+            baseY,
+            colour,
+        );
         pen += advance;
     }
 }
@@ -3027,7 +3059,7 @@ function previewClockDate(
     const numbered = boolProp(widget.props, 'show_labels', true) && radius > 24;
     let bottom: number;
     if (numbered) {
-        const numeralScale = Math.max(1, Math.trunc(numberProp(widget.props, 'label_scale', 1)));
+        const numeralScale = Math.max(1, numberProp(widget.props, 'label_scale', 1));
         const advance = glyphMetrics(style.font).advance * numeralScale;
         const insetChars = Math.max(0, Math.min(2, numberProp(widget.props, 'label_inset', 0.5)));
         const inset = Math.max(0, radius - 16 - Math.round(advance * insetChars));
@@ -3909,6 +3941,8 @@ function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidge
         const barTop = face.y + Math.max(0, face.h - barH);
         const barArea = face.y + face.h - barTop;
         const half = Math.max(0, Math.floor(face.w / 2));
+        // The design starts on Day 0, so Day 0 wears red (label and hairline alike) until a
+        // touch on Day 1 moves the selection -- the same rule the board's renderer draws.
         const buttons: readonly { readonly rect: Rect; readonly label: string }[] = [
             { rect: { x: face.x, y: barTop, w: half, h: barArea }, label: 'Day 0' },
             { rect: { x: face.x + half, y: barTop, w: face.w - half, h: barArea }, label: 'Day 1' },
@@ -3917,8 +3951,9 @@ function previewWeather(context: CanvasRenderingContext2D, widget: DesignerWidge
             if (rectEmpty(button.rect)) {
                 continue;
             }
-            strokeRounded(context, button.rect, 0, { color: colour, width: 1 }, 255);
-            drawTextIn(context, button.rect, button.label, font, colour, {
+            const buttonColour: Rgb565 = button.label === 'Day 0' ? { r: 31, g: 0, b: 0 } : colour;
+            strokeRounded(context, button.rect, 0, { color: buttonColour, width: 1 }, 255);
+            drawTextIn(context, button.rect, button.label, font, buttonColour, {
                 align: 'center',
                 verticalAlign: 'middle',
                 scale,

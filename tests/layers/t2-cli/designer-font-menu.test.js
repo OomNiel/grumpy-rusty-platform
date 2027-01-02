@@ -67,6 +67,16 @@ function boot() {
             touchEnabled: false,
         },
     });
+    // The designer opens at 150%, but a click's design pixels are client pixels divided by the zoom, so a
+    // test that clicks at a widget's coordinates wants the canvas back at 100% first.
+    const zoomSelect = root.descendants()
+        .filter((element) => element.tagName === 'SELECT')
+        .find((select) => select.children.some((option) => option.textContent === '200%'));
+    if (zoomSelect !== undefined) {
+        zoomSelect.value = '1';
+        zoomSelect.emit('change');
+    }
+
     return { root, messages, window };
 }
 
@@ -137,7 +147,7 @@ test('the menu only appears for a font this project declares', () => {
     const { root } = boot();
     const select = clockFontList(root);
 
-    for (const value of ['', 'Vector(2)']) {
+    for (const value of ['', 'Mono8x16']) {
         select.value = value;
         select.emit('change');
         const list = all(root).find(

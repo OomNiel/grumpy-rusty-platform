@@ -40,8 +40,8 @@ export interface BuiltInFont {
  * wants one of these. The sizes are the cell, not the ink -- 6x10 keeps 68 characters on a 480-pixel panel,
  * 8x16 keeps 53 -- and both carry a real lower case and the whole of printable ASCII.
  *
- * `Vector` takes a scale, so it appears once per scale worth offering rather than as a free number: the id
- * carries the scale (`Vector(2)`), which is what the reference in the generated code needs.
+ * `Vector` is still available to designs that already name it, but the picker no longer offers it:
+ * the bitmap faces cover the sizes the designer needs, so a new design starts from one of those.
  */
 export const BUILT_IN_FONTS: readonly BuiltInFont[] = [
     { id: 'Tiny3x5', label: 'Tiny 3x5 (the default)' },
@@ -50,8 +50,6 @@ export const BUILT_IN_FONTS: readonly BuiltInFont[] = [
     { id: 'Medium5x7', label: 'Medium 5x7 (drawn)' },
     { id: 'Mono6x10', label: 'Mono 6x10 (DejaVu)' },
     { id: 'Mono8x16', label: 'Mono 8x16 (DejaVu)' },
-    { id: 'Vector(2)', label: 'Vector, scale 2' },
-    { id: 'Vector(3)', label: 'Vector, scale 3' },
 ];
 
 /** The ids, for validation and for the emitter's lookup. */
